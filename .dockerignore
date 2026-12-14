@@ -1,0 +1,20 @@
+**/.venv
+**/__pycache__
+**/.pytest_cache
+backend/data
+backend/.env
+backend/*.json
+backend/tests
+tests
+*.md
+Code.gs
+index.html
+.git
+# web app: built inside the image
+web/node_modules
+web/.next
+web/out
+# not part of the image
+frontend
+docs
+tmp-guidance-teacher-system

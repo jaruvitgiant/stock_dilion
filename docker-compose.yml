@@ -1,0 +1,89 @@
+# Dilion IT (EQUIPMENT HUB 2.0) on a mini PC, reachable from the LAN by NAME instead of an IP.
+#
+#   cp .env.example .env        # set LAN_IP, and the names you want (MDNS_NAME / HUB_DOMAIN)
+#
+# Pick how the LAN learns the name (DEPLOY_FASTAPI.md, section 4):
+#
+#   A) mDNS - nothing to configure on the network; people open  http://<MDNS_NAME>.local/
+#        docker compose --profile mdns up -d --build
+#
+#   B) Local DNS on the Windows Server (the one running WDS/DHCP) - add ONE A record
+#      "HUB_DOMAIN -> LAN_IP" there; people open  http://<HUB_DOMAIN>/
+#        docker compose up -d --build
+#
+#   C) No DNS server at all: the built-in dnsmasq answers HUB_DOMAIN for the whole LAN
+#        docker compose --profile dns up -d --build
+#
+#   A and B/C can run together. http://<mini PC IP>/ always keeps working.
+#   https://<name>/ is offered next to http:// (needed for the live camera QR scanner).
+
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    user: "${APP_UID:-1000}:${APP_GID:-1000}"
+    env_file:
+      - path: backend/.env          # optional extra settings (auth mode, Google sign-in, SMTP, ...)
+        required: false
+    environment:
+      STORAGE_BACKEND: ${STORAGE_BACKEND:-sql}
+      APP_TIMEZONE: ${APP_TIMEZONE:-Asia/Bangkok}
+      TZ: ${APP_TIMEZONE:-Asia/Bangkok}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://${HUB_DOMAIN:-equipment-hub.lan}/}
+    volumes:
+      - ./backend/data:/app/backend/data     # SQL database, uploaded photos, backups
+    expose:
+      - "8000"
+    stop_grace_period: 30s
+
+  web:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - app
+    environment:
+      HUB_DOMAIN: ${HUB_DOMAIN:-equipment-hub.lan}
+      MDNS_HOST: ${MDNS_NAME:-dilion-it}.local
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+  # Method A: announces "<MDNS_NAME>.local -> LAN_IP" with mDNS (Bonjour). Windows 10/11, macOS, iOS,
+  # Android 12+ and Linux (Avahi) resolve *.local on their own - no router or DNS change needed.
+  # Needs a Linux host (host networking carries the multicast packets to the LAN).
+  mdns:
+    profiles: ["mdns"]
+    build: ./deploy/mdns
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      MDNS_NAME: ${MDNS_NAME:-dilion-it}
+      LAN_IP: ${LAN_IP:-}
+      HTTP_PORT: ${HTTP_PORT:-80}
+
+  # Method C: answers "HUB_DOMAIN -> LAN_IP" and forwards everything else to public DNS.
+  # Point your router's DHCP "DNS server" at LAN_IP to make the name work on every device.
+  dns:
+    profiles: ["dns"]
+    build:
+      dockerfile_inline: |
+        FROM alpine:3.20
+        RUN apk add --no-cache dnsmasq
+    restart: unless-stopped
+    command: >
+      dnsmasq --keep-in-foreground --log-facility=- --no-resolv --no-hosts
+      --address=/${HUB_DOMAIN:-equipment-hub.lan}/${LAN_IP:-127.0.0.1}
+      --server=${UPSTREAM_DNS_1:-1.1.1.1} --server=${UPSTREAM_DNS_2:-8.8.8.8}
+    ports:
+      - "${LAN_IP:-127.0.0.1}:${DNS_PORT:-53}:53/udp"
+      - "${LAN_IP:-127.0.0.1}:${DNS_PORT:-53}:53/tcp"
+    cap_add:
+      - NET_ADMIN
+
+volumes:
+  caddy_data:
+  caddy_config:

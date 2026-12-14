@@ -1,0 +1,1227 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Dilion IT</title>
+  <meta name="theme-color" content="#0f766e">
+  <link rel="stylesheet" href="vendor/fonts/fonts.css">
+  <link rel="stylesheet" href="css/app.css">
+  <script src="vendor/qrcode.min.js" defer></script>
+  <script src="vendor/jsQR.js" defer></script>
+  <script src="js/api.js" defer></script>
+  <script src="js/app.js" defer></script>
+  <script src="vendor/alpine.min.js" defer></script>
+</head>
+<body x-data="hub">
+  <header class="topbar">
+    <div class="topbar-row">
+      <div class="brand">
+        <div class="brand-logo" aria-hidden="true">▣</div>
+        <div>
+          <h1>Dilion IT</h1>
+          <small>ระบบบริหารจัดการคลังอุปกรณ์ วัสดุสิ้นเปลือง เครื่องมือ และครุภัณฑ์ประจำโครงการ</small>
+        </div>
+      </div>
+      <div class="btn-group">
+        <button class="btn btn-sm" type="button" @click="openScan()" :disabled="!ready">📷 สแกน QR</button>
+        <button class="btn btn-sm" type="button" @click="bootstrap()" :disabled="refreshing">↻ รีเฟรช</button>
+        <div class="sync-chip" :class="syncClass" :title="syncTitle" role="status" x-cloak>
+          <span class="dot" aria-hidden="true"></span><span x-text="syncLabel"></span>
+        </div>
+        <div class="user-chip">
+          <span x-text="userLabel">กำลังตรวจสอบสิทธิ์...</span>
+          <span class="role-pill" x-text="user ? user.role : '–'">–</span>
+          <button class="chip-btn" type="button" x-cloak x-show="googleClientId && user && user.isLinkUser" @click="showLogin()">เข้าสู่ระบบ</button>
+          <button class="chip-btn" type="button" x-cloak x-show="googleClientId && user && !user.isLinkUser" @click="logout()">ออกจากระบบ</button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <nav class="nav-wrap" aria-label="เมนูหลัก">
+    <div class="nav">
+      <template x-for="t in tabs" :key="t.id">
+        <button class="nav-btn" type="button" :class="{ active: tab === t.id }" @click="setTab(t.id)">
+          <span class="nav-ico" aria-hidden="true" x-text="t.icon"></span>
+          <span x-text="t.label"></span>
+          <span class="nav-badge" x-show="t.id === 'borrow' && overdueCount > 0" x-text="overdueCount"></span>
+        </button>
+      </template>
+    </div>
+  </nav>
+
+  <main>
+    <div class="panel empty" x-show="!ready && !needLogin" x-text="loadError || 'กำลังโหลดข้อมูลระบบ EQUIPMENT HUB 2.0...'">กำลังโหลดข้อมูลระบบ EQUIPMENT HUB 2.0...</div>
+
+    <!-- Sign-in (STRICT mode, or optional identification) -->
+    <div class="panel login-box" x-cloak x-show="needLogin">
+      <h3>เข้าสู่ระบบ EQUIPMENT HUB</h3>
+      <p class="sub" x-text="loadError || 'เข้าสู่ระบบด้วยบัญชี Google ที่ลงทะเบียนไว้ในตาราง Users'"></p>
+      <div class="g-btn" x-ref="googleBtn"></div>
+      <p class="sub" x-show="!googleClientId">ระบบนี้ยังไม่ได้เปิดใช้การเข้าสู่ระบบด้วย Google กรุณาติดต่อผู้ดูแลระบบ</p>
+      <button class="btn btn-sm" type="button" x-show="ready" @click="needLogin = false">ยกเลิก</button>
+    </div>
+
+    <div class="notice-bar" x-cloak x-show="ready && fromCache">
+      กำลังแสดงข้อมูลที่บันทึกไว้ล่าสุดในเครื่องนี้ <span x-text="refreshing ? '— กำลังอัปเดตจากเซิร์ฟเวอร์...' : '— ยังเชื่อมต่อเซิร์ฟเวอร์ไม่ได้'"></span>
+    </div>
+
+    <!-- 1. DASHBOARD -->
+    <section x-cloak x-show="ready && tab === 'dashboard'">
+      <div class="view-header">
+        <h2>ภาพรวมคลังอุปกรณ์และวัสดุ</h2>
+        <div class="btn-group">
+          <select aria-label="ช่วงเวลาสถิติ" style="width:auto" x-model="dashPeriod" @change="reloadDashboard()">
+            <option value="daily">สถิติรายวัน</option>
+            <option value="monthly">สถิติรายเดือน</option>
+            <option value="yearly">สถิติรายปี</option>
+          </select>
+          <button class="btn" type="button" @click="reloadDashboard()">↻ อัปเดตสถิติ</button>
+        </div>
+      </div>
+      <div class="quick-actions" aria-label="ทำรายการด่วน">
+        <button class="qa-btn" type="button" @click="openBorrow(null)"><span class="ico" aria-hidden="true">📤</span><span>ยืมอุปกรณ์<small>เลือกของแล้วบันทึกผู้ยืม</small></span></button>
+        <button class="qa-btn" type="button" @click="setTab('borrow')"><span class="ico" aria-hidden="true">📥</span><span>คืนอุปกรณ์<small x-text="activeLoans.length ? `ค้างคืน ${activeLoans.length} รายการ` : 'ไม่มีรายการค้างคืน'"></small></span></button>
+        <button class="qa-btn" type="button" @click="openStock('issue', null)"><span class="ico" aria-hidden="true">🧴</span><span>เบิกวัสดุ<small>วัสดุสิ้นเปลือง</small></span></button>
+        <button class="qa-btn" type="button" x-show="permissions.canReceiveStock" @click="openStock('receive', null)"><span class="ico" aria-hidden="true">📦</span><span>รับเข้าคลัง<small>เพิ่มยอดคงเหลือ</small></span></button>
+        <button class="qa-btn" type="button" @click="openScan()"><span class="ico" aria-hidden="true">📷</span><span>สแกน QR<small>เปิดหน้าอุปกรณ์ทันที</small></span></button>
+        <button class="qa-btn" type="button" @click="setTab('inventory')"><span class="ico" aria-hidden="true">🔎</span><span>ค้นหาอุปกรณ์<small x-text="`ทั้งหมด ${activeEquipment.length} รายการ`"></small></span></button>
+      </div>
+      <div class="kpi-grid">
+        <template x-for="c in kpiCards" :key="c.label">
+          <div class="kpi" :class="c.cls"><span x-text="c.label"></span><strong x-text="c.val"></strong><small x-text="c.sub"></small></div>
+        </template>
+      </div>
+      <template x-if="dashboard">
+        <div>
+          <div class="two-col">
+            <div class="panel">
+              <h3>สรุปจำนวนแยกตามหน่วยนับ (ไม่รวมต่างหน่วย)</h3>
+              <div class="table-wrap">
+                <div class="empty" x-show="!dashboard.unitSummaries.length">ยังไม่มีข้อมูลสต็อก</div>
+                <table x-show="dashboard.unitSummaries.length">
+                  <thead><tr><th>หน่วยนับ</th><th>จำนวนรายการ</th><th>พร้อมใช้</th><th>ถูกยืม</th><th>ประจำโครงการ</th><th>ชำรุด/ซ่อม</th><th>รวมตามบัญชี</th></tr></thead>
+                  <tbody>
+                    <template x-for="u in dashboard.unitSummaries" :key="u.unit">
+                      <tr>
+                        <td x-text="u.unit"></td><td x-text="fmtNum(u.itemCount)"></td><td x-text="fmtNum(u.available)"></td>
+                        <td x-text="fmtNum(u.borrowed)"></td><td x-text="fmtNum(u.inUse)"></td>
+                        <td x-text="fmtNum(u.damaged + u.repair)"></td><td x-text="fmtNum(u.totalBook)"></td>
+                      </tr>
+                    </template>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+            <div class="panel">
+              <h3>สถิติการเคลื่อนไหว (รับเข้า / เบิกออก / ยืม / คืน)</h3>
+              <div class="empty" x-show="!dashboard.statsSeries.length">ยังไม่มีข้อมูลธุรกรรมในช่วงเวลานี้</div>
+              <div x-show="dashboard.statsSeries.length">
+                <div class="badges" style="margin-bottom:10px">
+                  <span class="badge b-ok">รับเข้า</span><span class="badge b-warn">เบิกออก</span>
+                  <span class="badge b-neutral">ยืม</span><span class="badge b-info">คืน</span>
+                </div>
+                <div class="chart-rows">
+                  <template x-for="s in dashboard.statsSeries" :key="s.period">
+                    <div class="chart-row">
+                      <strong x-text="s.period"></strong>
+                      <div class="chart-bars">
+                        <template x-for="seg in statSegments(s)" :key="seg.key">
+                          <span class="bar-seg" :class="seg.cls" :style="`width:${seg.width}px`" x-text="seg.label"></span>
+                        </template>
+                      </div>
+                    </div>
+                  </template>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="two-col">
+            <div class="panel">
+              <h3>ผู้กำลังยืมและรายการเกินกำหนด</h3>
+              <div class="table-wrap">
+                <div class="empty" x-show="!dashboard.activeBorrowers.length">ไม่มีรายการยืมค้างคืน</div>
+                <table x-show="dashboard.activeBorrowers.length">
+                  <thead><tr><th>ผู้ยืม</th><th>อุปกรณ์</th><th>ค้างคืน</th><th>กำหนดคืน</th><th>สถานะ</th></tr></thead>
+                  <tbody>
+                    <template x-for="b in dashboard.activeBorrowers" :key="b.loanId">
+                      <tr>
+                        <td x-text="b.borrowerName"></td>
+                        <td x-text="`${b.equipmentName} (${b.equipmentId})`"></td>
+                        <td x-text="`${fmtNum(b.outstandingQuantity)} ${b.unit}`"></td>
+                        <td x-text="b.dueDate || 'ไม่กำหนด'"></td>
+                        <td><span class="badge" :class="b.isOverdue ? 'b-err' : 'b-warn'" x-text="b.isOverdue ? 'เกินกำหนดคืน' : (b.duration || 'ยืมอยู่')"></span></td>
+                      </tr>
+                    </template>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+            <div class="panel">
+              <h3>แจ้งเตือนวัสดุใกล้หมด / หมดคลัง</h3>
+              <div class="table-wrap">
+                <div class="empty" x-show="!dashboard.lowStockItems.length">ไม่มีรายการใกล้หมดหรือหมดคลัง</div>
+                <table x-show="dashboard.lowStockItems.length">
+                  <thead><tr><th>อุปกรณ์/วัสดุ</th><th>คงเหลือ</th><th>เกณฑ์ขั้นต่ำ</th><th>สถานะ</th></tr></thead>
+                  <tbody>
+                    <template x-for="i in dashboard.lowStockItems" :key="i.id + i.status">
+                      <tr>
+                        <td x-text="`${i.name} (${i.id})`"></td>
+                        <td x-text="`${fmtNum(i.available)} ${i.unit}`"></td>
+                        <td x-text="`${fmtNum(i.minimumStock)} ${i.unit}`"></td>
+                        <td><span class="badge" :class="badgeClass(i.status)" x-text="i.status"></span></td>
+                      </tr>
+                    </template>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+          <div class="panel">
+            <h3>สรุปวัสดุสิ้นเปลือง (ยอดเปิด / รับเข้า / ใช้ไป / คงเหลือ)</h3>
+            <div class="table-wrap">
+              <div class="empty" x-show="!dashboard.consumableSummary.length">ยังไม่มีรายการวัสดุสิ้นเปลือง</div>
+              <table x-show="dashboard.consumableSummary.length">
+                <thead><tr><th>รหัส</th><th>ชื่อวัสดุ</th><th>ยอดเปิด</th><th>รับเข้า</th><th>ใช้ไป (เบิก)</th><th>คงเหลือ</th><th>สถานะ</th></tr></thead>
+                <tbody>
+                  <template x-for="c in dashboard.consumableSummary" :key="c.id">
+                    <tr>
+                      <td x-text="c.id"></td><td x-text="c.name"></td>
+                      <td x-text="`${fmtNum(c.opening)} ${c.unit}`"></td><td x-text="fmtNum(c.received)"></td>
+                      <td x-text="fmtNum(c.consumed)"></td><td x-text="`${fmtNum(c.available)} ${c.unit}`"></td>
+                      <td><span class="badge" :class="c.isOutOfStock ? 'b-err' : c.isLowStock ? 'b-warn' : 'b-ok'" x-text="c.isOutOfStock ? 'หมดคลัง' : c.isLowStock ? 'ใกล้หมด' : 'ปกติ'"></span></td>
+                    </tr>
+                  </template>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </template>
+    </section>
+
+    <!-- 2. INVENTORY -->
+    <section x-cloak x-show="ready && tab === 'inventory'">
+      <div class="view-header">
+        <h2>คลังอุปกรณ์และวัสดุทั้งหมด</h2>
+        <div class="btn-group">
+          <button class="btn" type="button" @click="viewMode = viewMode === 'card' ? 'table' : 'card'">☰ สลับมุมมองตาราง/การ์ด</button>
+          <button class="btn btn-primary" type="button" x-show="permissions.canManageEquipment" @click="openEq(null)">＋ เพิ่มอุปกรณ์/วัสดุ</button>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="search-row">
+          <input class="field-input" type="search" aria-label="ค้นหาอุปกรณ์" placeholder="ค้นหา ชื่อ, รหัส, รายละเอียด, รุ่น, S/N..." x-model.debounce.200ms="filters.search">
+          <button class="btn" type="button" :class="{ 'btn-soft': showFilters || activeFilterCount }" :aria-expanded="showFilters" @click="showFilters = !showFilters" x-text="activeFilterCount ? `ตัวกรอง (${activeFilterCount})` : 'ตัวกรอง'"></button>
+        </div>
+        <div class="filter-bar" x-show="showFilters">
+          <select aria-label="กรองหมวดหมู่" x-model="filters.categoryId">
+            <option value="">ทุกหมวดหมู่</option>
+            <template x-for="c in activeCategories" :key="c.id"><option :value="c.id" :selected="c.id === filters.categoryId" x-text="c.name"></option></template>
+          </select>
+          <select aria-label="กรองประเภทการติดตาม" x-model="filters.trackingType">
+            <option value="">ทุกประเภทการติดตาม</option>
+            <option value="Borrowable">อุปกรณ์ยืม-คืน</option>
+            <option value="Consumable">วัสดุสิ้นเปลือง</option>
+            <option value="Asset">ครุภัณฑ์ประจำโครงการ</option>
+          </select>
+          <select aria-label="กรองสถานะ" x-model="filters.status">
+            <option value="all">ทุกสถานะ</option>
+            <option value="พร้อมใช้งาน">พร้อมใช้งาน</option>
+            <option value="กำลังถูกยืม">กำลังถูกยืม</option>
+            <option value="กำลังใช้งาน">กำลังใช้งาน (โครงการ)</option>
+            <option value="ใกล้หมด">ใกล้หมด</option>
+            <option value="หมดคลัง">หมดคลัง</option>
+            <option value="เกินกำหนดคืน">เกินกำหนดคืน</option>
+            <option value="ชำรุด">ชำรุด</option>
+            <option value="ส่งซ่อม">ส่งซ่อม</option>
+            <option value="สูญหาย">สูญหาย</option>
+            <option value="ยกเลิกการใช้งาน">ยกเลิกการใช้งาน</option>
+          </select>
+          <select aria-label="กรองสถานที่" x-model="filters.locationId">
+            <option value="">ทุกสถานที่</option>
+            <template x-for="l in activeLocations" :key="l.id"><option :value="l.id" :selected="l.id === filters.locationId" x-text="l.name"></option></template>
+          </select>
+          <select aria-label="กรองโครงการ" x-model="filters.projectId">
+            <option value="">ทุกโครงการ</option>
+            <template x-for="p in masterData.projects" :key="p.id"><option :value="p.id" :selected="p.id === filters.projectId" x-text="p.name"></option></template>
+          </select>
+          <input class="field-input" type="search" placeholder="กรองชื่อผู้ยืม..." x-model.debounce.200ms="filters.borrower">
+          <label class="check-inline"><input type="checkbox" x-model="filters.lowOnly"> เฉพาะวัสดุใกล้หมด/หมดคลัง</label>
+        </div>
+        <div class="result-line">
+          <span x-text="`แสดง ${filteredInventory.length} รายการ จากทั้งหมด ${equipment.length} รายการ`"></span>
+          <button class="chip-btn" type="button" x-show="activeFilterCount || filters.search" @click="clearFilters()">ล้างตัวกรองทั้งหมด</button>
+        </div>
+      </div>
+
+      <div class="panel empty" x-show="!filteredInventory.length">ไม่พบรายการอุปกรณ์ที่ตรงกับเงื่อนไขการค้นหา</div>
+
+      <!-- table view -->
+      <template x-if="viewMode === 'table' && filteredInventory.length">
+        <div class="panel"><div class="table-wrap">
+          <table>
+            <thead><tr><th>รหัส</th><th>ชื่ออุปกรณ์</th><th>หมวดหมู่</th><th>ประเภท</th><th>พร้อมใช้</th><th>ยืม / โครงการ</th><th>ราคา/หน่วย</th><th>สถานที่</th><th>สถานะ</th><th>จัดการ</th></tr></thead>
+            <tbody>
+              <template x-for="e in visibleInventory" :key="e.id">
+                <tr>
+                  <td x-text="e.id"></td><td x-text="e.name"></td><td x-text="e.categoryName"></td><td x-text="e.trackingType"></td>
+                  <td x-text="`${fmtNum(e.available)} ${e.unit}`"></td>
+                  <td x-text="`${fmtNum(e.borrowed)} / ${fmtNum(e.inUse)}`"></td>
+                  <td x-text="fmtMoney(e.unitPrice)"></td><td x-text="e.locationName || '–'"></td>
+                  <td><div class="badges"><template x-for="b in e.statusBadges.slice(0, 3)" :key="b"><span class="badge" :class="badgeClass(b)" x-text="b"></span></template></div></td>
+                  <td><div class="btn-group">
+                    <button class="btn btn-sm" type="button" @click="openDetail(e)">ดู</button>
+                    <button class="btn btn-sm btn-primary" type="button" x-show="e.trackingType === 'Consumable'" :disabled="e.available <= 0 || !e.isActive" @click="openStock('issue', e)">เบิก</button>
+                    <button class="btn btn-sm btn-primary" type="button" x-show="e.trackingType !== 'Consumable' && e.allowBorrow" :disabled="e.available <= 0 || !e.isActive" @click="openBorrow(e)">ยืม</button>
+                    <button class="btn btn-sm btn-soft" type="button" x-show="permissions.canManageEquipment && e.isActive" @click="openEq(e)">แก้</button>
+                  </div></td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+        </div></div>
+      </template>
+
+      <!-- card view -->
+      <template x-if="viewMode === 'card' && filteredInventory.length">
+        <div class="eq-grid">
+          <template x-for="e in visibleInventory" :key="e.id">
+            <article class="eq-card">
+              <div class="eq-cover" @click="openDetail(e)">
+                <span class="ph">▣</span>
+                <template x-if="imgUrl(e)"><img :src="imgUrl(e)" :alt="e.name" loading="lazy" decoding="async" referrerpolicy="no-referrer" @error="$el.style.display = 'none'"></template>
+                <div class="top-badges"><template x-for="b in e.statusBadges.slice(0, 3)" :key="b"><span class="badge" :class="badgeClass(b)" x-text="b"></span></template></div>
+              </div>
+              <div class="eq-body">
+                <div class="eq-meta"><span x-text="e.categoryName"></span><span x-text="`${e.id} • ${e.trackingType}`"></span></div>
+                <h3 class="eq-title" x-text="e.name" @click="openDetail(e)"></h3>
+                <div class="eq-sub" x-show="cardSub(e)" x-text="cardSub(e)"></div>
+                <div class="eq-stock">
+                  <div><span class="qty" x-text="fmtNum(e.available)"></span> <span x-text="`${e.unit} พร้อมใช้ / ทั้งหมด ${fmtNum(e.totalBook)}`"></span></div>
+                  <div class="eq-sub" x-show="stockParts(e)" x-text="stockParts(e)"></div>
+                  <div class="eq-sub" x-show="e.loans.length" x-text="'ผู้ยืม: ' + e.loans.map(l => `${l.name} (${fmtNum(l.outstandingQuantity)})`).join(', ')"></div>
+                </div>
+                <div class="eq-actions">
+                  <button class="btn btn-sm btn-primary" type="button" x-show="e.trackingType === 'Consumable'" :disabled="e.available <= 0 || !e.isActive" @click="openStock('issue', e)">เบิกวัสดุ</button>
+                  <button class="btn btn-sm btn-ok" type="button" x-show="e.trackingType === 'Consumable' && permissions.canReceiveStock && e.isActive" @click="openStock('receive', e)">รับเข้า</button>
+                  <button class="btn btn-sm btn-primary" type="button" x-show="e.trackingType !== 'Consumable' && e.allowBorrow" :disabled="e.available <= 0 || !e.isActive" @click="openBorrow(e)">ยืม</button>
+                  <button class="btn btn-sm btn-soft" type="button" x-show="e.trackingType !== 'Consumable' && e.allowBorrow && e.borrowed > 0" @click="openReturn(e)">คืน</button>
+                  <button class="btn btn-sm" type="button" @click="openDetail(e)">รายละเอียด</button>
+                  <button class="btn btn-sm" type="button" @click="showQR('equipment', e.id, e.name)">QR</button>
+                </div>
+              </div>
+            </article>
+          </template>
+        </div>
+      </template>
+      <div class="more-row" x-show="filteredInventory.length > invLimit">
+        <button class="btn" type="button" @click="invLimit += 60" x-text="`แสดงเพิ่ม (เหลืออีก ${filteredInventory.length - invLimit} รายการ)`"></button>
+      </div>
+    </section>
+
+    <!-- 3. CONSUMABLES -->
+    <section x-cloak x-show="ready && tab === 'consumables'">
+      <div class="view-header">
+        <h2>จัดการวัสดุสิ้นเปลือง (รับเข้า / เบิกออก)</h2>
+        <div class="btn-group">
+          <button class="btn btn-ok" type="button" x-show="permissions.canReceiveStock" @click="openStock('receive', null)">⬇ รับเข้าคลัง</button>
+          <button class="btn btn-primary" type="button" @click="openStock('issue', null)">⬆ เบิกวัสดุ</button>
+        </div>
+      </div>
+      <div class="panel"><div class="table-wrap">
+        <div class="empty" x-show="!consumables.length">ยังไม่มีรายการวัสดุสิ้นเปลือง (เพิ่มรายการโดยเลือกประเภทการติดตามเป็น Consumable)</div>
+        <table x-show="consumables.length">
+          <thead><tr><th>รหัส</th><th>ชื่อวัสดุสิ้นเปลือง</th><th>หมวดหมู่</th><th>หน่วย</th><th>รับเข้าสะสม</th><th>เบิกใช้ไป</th><th>คงเหลือ</th><th>เกณฑ์ขั้นต่ำ</th><th>สถานะ</th><th>ดำเนินการ</th></tr></thead>
+          <tbody>
+            <template x-for="e in consumables" :key="e.id">
+              <tr>
+                <td x-text="e.id"></td><td x-text="e.name"></td><td x-text="e.categoryName"></td><td x-text="e.unit"></td>
+                <td x-text="fmtNum(e.received)"></td><td x-text="fmtNum(e.consumed)"></td>
+                <td x-text="`${fmtNum(e.available)} ${e.unit}`"></td><td x-text="fmtNum(e.minimumStock)"></td>
+                <td><span class="badge" :class="e.isOutOfStock ? 'b-err' : e.isLowStock ? 'b-warn' : 'b-ok'" x-text="e.isOutOfStock ? 'หมดคลัง' : e.isLowStock ? 'ใกล้หมด' : 'พร้อมใช้'"></span></td>
+                <td><div class="btn-group">
+                  <button class="btn btn-sm btn-ok" type="button" x-show="permissions.canReceiveStock" @click="openStock('receive', e)">รับเข้า</button>
+                  <button class="btn btn-sm btn-primary" type="button" :disabled="e.available <= 0" @click="openStock('issue', e)">เบิก</button>
+                </div></td>
+              </tr>
+            </template>
+          </tbody>
+        </table>
+      </div></div>
+    </section>
+
+    <!-- 4. BORROW & RETURN -->
+    <section x-cloak x-show="ready && tab === 'borrow'">
+      <div class="view-header">
+        <h2>ระบบยืม-คืนเครื่องมือและอุปกรณ์</h2>
+        <div class="btn-group"><button class="btn btn-primary" type="button" @click="openBorrow(null)">＋ ทำรายการยืมอุปกรณ์</button></div>
+      </div>
+      <div class="panel">
+        <h3>รายการที่กำลังถูกยืม (รองรับการคืนบางส่วน)</h3>
+        <div class="table-wrap">
+          <div class="empty" x-show="!activeLoans.length">ไม่มีรายการที่กำลังถูกยืมในขณะนี้</div>
+          <table x-show="activeLoans.length">
+            <thead><tr><th>อุปกรณ์</th><th>ผู้ยืม</th><th>ค้างคืน / ยืมทั้งหมด</th><th>วันเวลายืม</th><th>กำหนดคืน</th><th>ระยะเวลายืม</th><th>วัตถุประสงค์/สถานที่</th><th>สภาพก่อนยืม</th><th>สถานะ</th><th>จัดการ</th></tr></thead>
+            <tbody>
+              <template x-for="row in activeLoans" :key="row.loan.id">
+                <tr>
+                  <td x-text="`${row.eq.name} (${row.eq.id})`"></td><td x-text="row.loan.name"></td>
+                  <td x-text="`${fmtNum(row.loan.outstandingQuantity)} / ${fmtNum(row.loan.borrowedQuantity)} ${row.eq.unit}`"></td>
+                  <td x-text="row.loan.date"></td><td x-text="row.loan.dueDate || '–'"></td><td x-text="row.loan.duration || '–'"></td>
+                  <td x-text="row.loan.purpose || row.loan.locationName || '–'"></td><td x-text="row.loan.beforeCondition || '–'"></td>
+                  <td><span class="badge" :class="row.loan.isOverdue ? 'b-err' : 'b-warn'" x-text="row.loan.isOverdue ? 'เกินกำหนดคืน' : 'กำลังยืม'"></span></td>
+                  <td><button class="btn btn-sm btn-soft" type="button" @click="openReturn(row.eq, row.loan.id)">คืนบางส่วน/ทั้งหมด</button></td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5. PROJECTS & ASSETS -->
+    <section x-cloak x-show="ready && tab === 'projects'">
+      <div class="view-header">
+        <h2>โครงการและครุภัณฑ์ประจำโครงการ</h2>
+        <div class="btn-group">
+          <button class="btn" type="button" x-show="permissions.canManageProjects" @click="openProject()">＋ เพิ่มโครงการ</button>
+          <button class="btn btn-soft" type="button" x-show="permissions.canManageEquipment" @click="openAsset()">＋ เพิ่ม Serial Number</button>
+          <button class="btn btn-primary" type="button" x-show="permissions.canManageProjects" @click="openAssign()">↗ จัดสรรอุปกรณ์ให้โครงการ</button>
+        </div>
+      </div>
+      <div class="two-col">
+        <div class="panel">
+          <h3>รายชื่อโครงการ</h3>
+          <div class="table-wrap">
+            <div class="empty" x-show="!masterData.projects.length">ยังไม่มีโครงการ</div>
+            <table x-show="masterData.projects.length">
+              <thead><tr><th>รหัส</th><th>ชื่อโครงการ</th><th>ผู้รับผิดชอบ</th><th>สถานที่</th><th>สถานะ</th></tr></thead>
+              <tbody>
+                <template x-for="p in masterData.projects" :key="p.id">
+                  <tr><td x-text="p.id"></td><td x-text="p.name"></td><td x-text="p.responsiblePerson || '–'"></td><td x-text="locName(p.locationId) || '–'"></td><td><span class="badge b-info" x-text="p.status"></span></td></tr>
+                </template>
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div class="panel">
+          <h3>รายการครุภัณฑ์ที่จัดสรรประจำโครงการ</h3>
+          <div class="table-wrap">
+            <div class="empty" x-show="!assignmentRows.length">ยังไม่มีการจัดสรรอุปกรณ์ประจำโครงการ</div>
+            <table x-show="assignmentRows.length">
+              <thead><tr><th>โครงการ</th><th>อุปกรณ์</th><th>จำนวนใช้งาน</th><th>ผู้รับผิดชอบ</th><th>สถานที่ติดตั้ง</th><th>วันที่นำออก</th><th>จัดการ</th></tr></thead>
+              <tbody>
+                <template x-for="row in assignmentRows" :key="row.a.assignmentId">
+                  <tr>
+                    <td x-text="row.a.projectName"></td><td x-text="`${row.eq.name} (${row.eq.id})`"></td>
+                    <td x-text="`${fmtNum(row.a.remainingQuantity)} ${row.eq.unit}`"></td><td x-text="row.a.responsiblePerson"></td>
+                    <td x-text="row.a.locationName || '–'"></td><td x-text="row.a.assignedAt"></td>
+                    <td><div class="btn-group" x-show="permissions.canManageProjects">
+                      <button class="btn btn-sm btn-ok" type="button" @click="openProjAction('return', row.eq, row.a)">นำกลับคลัง</button>
+                      <button class="btn btn-sm" type="button" @click="openProjAction('transfer', row.eq, row.a)">เคลื่อนย้าย</button>
+                    </div></td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+      <div class="panel">
+        <h3>ทะเบียนครุภัณฑ์รายชิ้น (Asset Instances / Serial Number)</h3>
+        <div class="table-wrap">
+          <div class="empty" x-show="!assetRows.length">ยังไม่มีทะเบียนครุภัณฑ์รายชิ้น / Serial Number</div>
+          <table x-show="assetRows.length">
+            <thead><tr><th>รหัสรายชิ้น</th><th>อุปกรณ์</th><th>Serial Number</th><th>สภาพ</th><th>สถานที่</th><th>หมายเหตุ</th></tr></thead>
+            <tbody>
+              <template x-for="row in assetRows" :key="row.ast.assetId">
+                <tr><td x-text="row.ast.assetId"></td><td x-text="`${row.eq.id} • ${row.eq.name}`"></td><td x-text="row.ast.serialNumber || '–'"></td>
+                  <td><span class="badge" :class="badgeClass(row.ast.condition)" x-text="row.ast.condition"></span></td>
+                  <td x-text="row.ast.locationName || '–'"></td><td x-text="row.ast.note || '–'"></td></tr>
+              </template>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- 6. CONDITION & STOCK TAKE -->
+    <section x-cloak x-show="ready && tab === 'condition'">
+      <div class="view-header">
+        <h2>สภาพอุปกรณ์ การซ่อมบำรุง และการตรวจนับสต็อก</h2>
+        <div class="btn-group">
+          <button class="btn btn-soft" type="button" x-show="permissions.canChangeCondition" @click="openCondition(null)">🛠️ เปลี่ยนสภาพ / ส่งซ่อม / ตัดจำหน่าย</button>
+          <button class="btn btn-primary" type="button" x-show="permissions.canStockTake" @click="openSt('stockTake')">📋 บันทึกตรวจนับสต็อก</button>
+          <button class="btn btn-danger" type="button" x-show="permissions.canAdjustStock" @click="openSt('adjust')">⚖️ ปรับยอดสต็อก (Admin)</button>
+        </div>
+      </div>
+      <div class="panel">
+        <h3>อุปกรณ์ที่ชำรุด / ส่งซ่อม / สูญหาย / ยกเลิก</h3>
+        <div class="table-wrap">
+          <div class="empty" x-show="!conditionItems.length">ไม่มีอุปกรณ์ในสถานะชำรุด ส่งซ่อม สูญหาย หรือยกเลิก</div>
+          <table x-show="conditionItems.length">
+            <thead><tr><th>รหัส</th><th>อุปกรณ์</th><th>พร้อมใช้</th><th>ชำรุด</th><th>ส่งซ่อม</th><th>สูญหาย</th><th>ยกเลิกใช้งาน</th><th>จัดการ</th></tr></thead>
+            <tbody>
+              <template x-for="e in conditionItems" :key="e.id">
+                <tr>
+                  <td x-text="e.id"></td><td x-text="e.name + (e.isActive ? '' : ' (ยกเลิกการใช้งาน)')"></td><td x-text="`${fmtNum(e.available)} ${e.unit}`"></td>
+                  <td x-text="fmtNum(e.damaged)"></td><td x-text="fmtNum(e.repair)"></td><td x-text="fmtNum(e.lost)"></td><td x-text="fmtNum(e.retired)"></td>
+                  <td><button class="btn btn-sm btn-soft" type="button" x-show="permissions.canChangeCondition && e.isActive" @click="openCondition(e)">จัดการสภาพ</button></td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <div class="panel">
+        <h3>ประวัติการตรวจนับสต็อก (Stock Take & Approval)</h3>
+        <div class="table-wrap">
+          <div class="empty" x-show="!permissions.canStockTake">เฉพาะเจ้าหน้าที่คลังหรือผู้ดูแลระบบ</div>
+          <div class="empty" x-show="permissions.canStockTake && !stockTakes.length">ยังไม่มีรายการตรวจนับสต็อก</div>
+          <table x-show="permissions.canStockTake && stockTakes.length">
+            <thead><tr><th>รหัสตรวจนับ</th><th>อุปกรณ์</th><th>ยอดระบบ</th><th>นับได้จริง</th><th>ผลต่าง</th><th>สถานะ</th><th>ผู้ตรวจนับ</th><th>เวลา</th><th>อนุมัติ</th></tr></thead>
+            <tbody>
+              <template x-for="s in stockTakes" :key="s.stockTakeId">
+                <tr>
+                  <td x-text="s.stockTakeId"></td><td x-text="`${s.equipmentName} (${s.equipmentId})`"></td>
+                  <td x-text="`${fmtNum(s.systemQty)} ${s.unit}`"></td><td x-text="`${fmtNum(s.countedQty)} ${s.unit}`"></td>
+                  <td x-text="(s.variance > 0 ? '+' : '') + fmtNum(s.variance)"></td>
+                  <td><span class="badge" :class="badgeClass(s.status)" x-text="s.status"></span></td>
+                  <td x-text="s.countedBy"></td><td x-text="s.timestamp"></td>
+                  <td><div class="btn-group" x-show="s.status === 'PENDING' && permissions.canApproveAdjust">
+                    <button class="btn btn-sm btn-ok" type="button" @click="decideStockTake(s, true)">อนุมัติปรับยอด</button>
+                    <button class="btn btn-sm btn-danger" type="button" @click="decideStockTake(s, false)">ไม่อนุมัติ</button>
+                  </div></td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- 7. QR CODE -->
+    <section x-cloak x-show="ready && tab === 'qr'">
+      <div class="view-header">
+        <h2>สร้าง สแกน และพิมพ์ป้าย QR Code</h2>
+        <div class="btn-group">
+          <button class="btn" type="button" @click="openScan()">📷 สแกน QR Code</button>
+          <button class="btn btn-primary" type="button" @click="openBatch()">🖨️ พิมพ์ QR หลายรายการ (A4)</button>
+        </div>
+      </div>
+      <div class="two-col">
+        <div class="panel">
+          <h3>สร้าง QR รายอุปกรณ์ / หมวดหมู่ / สถานที่จัดเก็บ</h3>
+          <div class="field">
+            <label for="qrGenKind">ประเภท QR</label>
+            <select id="qrGenKind" x-model="qrGen.kind" @change="qrGen.target = ''">
+              <option value="equipment">รายอุปกรณ์</option>
+              <option value="category">หมวดหมู่</option>
+              <option value="location">สถานที่จัดเก็บ</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="qrGenTarget">เลือกรายการ</label>
+            <select id="qrGenTarget" x-model="qrGen.target">
+              <option value="">– เลือกรายการ –</option>
+              <template x-for="o in qrTargets" :key="o.value"><option :value="o.value" :selected="o.value === qrGen.target" x-text="o.label"></option></template>
+            </select>
+          </div>
+          <button class="btn btn-primary" type="button" @click="showQrFromGenerator()">สร้าง QR Code</button>
+        </div>
+        <div class="panel">
+          <h3>คำแนะนำการใช้งาน QR Code</h3>
+          <ul style="margin:0;padding-left:18px;font-size:14px;color:var(--muted)">
+            <li>รูปแบบลิงก์เหมือนเวอร์ชันเดิม (<code>?equipment=...</code>, <code>?category=...</code>) และรองรับ QR สถานที่จัดเก็บ (<code>?location=...</code>)</li>
+            <li>ป้าย QR เดิมที่พิมพ์จากเวอร์ชัน Apps Script สแกนผ่านปุ่ม “สแกน QR” ในแอปนี้ได้โดยไม่ต้องพิมพ์ใหม่</li>
+            <li>เมื่อสแกน QR อุปกรณ์ ระบบจะเปิดหน้ารายละเอียดล่าสุดพร้อมปุ่มทำรายการ ไม่บันทึกธุรกรรมโดยอัตโนมัติ</li>
+            <li>พิมพ์ป้าย A4 ได้สูงสุด 500 ป้ายต่อรอบ เลือกขนาด 2 / 3 / 4 คอลัมน์ และบันทึกเป็น PDF ผ่านหน้าพิมพ์ของเบราว์เซอร์</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- 8. HISTORY & REPORTS -->
+    <section x-cloak x-show="ready && tab === 'history'">
+      <div class="view-header">
+        <h2>ประวัติธุรกรรมและรายงาน</h2>
+        <div class="btn-group">
+          <button class="btn" type="button" @click="exportInventoryCsv()">⬇ Export คลังอุปกรณ์ (CSV)</button>
+          <button class="btn" type="button" @click="exportTxCsv()">⬇ Export ธุรกรรม (CSV)</button>
+          <button class="btn btn-soft" type="button" x-show="permissions.canViewAuditLog" @click="loadAudit()">🔍 ดู Audit Log</button>
+        </div>
+      </div>
+      <div class="panel">
+        <form class="filter-bar" @submit.prevent="loadTransactions()">
+          <input class="field-input" type="search" placeholder="ค้นหา รหัส, อุปกรณ์, ผู้ทำรายการ, หมายเหตุ..." x-model="txFilters.search">
+          <select aria-label="ประเภทธุรกรรม" x-model="txFilters.type">
+            <option value="all">ทุกประเภทธุรกรรม</option>
+            <option value="OPENING">ยอดเปิดคลัง (OPENING)</option>
+            <option value="RECEIVE">รับเข้าคลัง (RECEIVE)</option>
+            <option value="ISSUE">เบิกวัสดุ (ISSUE)</option>
+            <option value="BORROW">ยืมอุปกรณ์ (BORROW)</option>
+            <option value="RETURN">คืนอุปกรณ์ (RETURN)</option>
+            <option value="ASSIGN_PROJECT">จัดสรรโครงการ (ASSIGN_PROJECT)</option>
+            <option value="RETURN_PROJECT">นำกลับจากโครงการ (RETURN_PROJECT)</option>
+            <option value="TRANSFER">เคลื่อนย้าย (TRANSFER)</option>
+            <option value="CONDITION_CHANGE">เปลี่ยนสภาพ (CONDITION_CHANGE)</option>
+            <option value="ADJUST">ปรับยอด (ADJUST)</option>
+            <option value="DISPOSE">ตัดจำหน่าย (DISPOSE)</option>
+            <option value="REVERSAL">กลับรายการ (REVERSAL)</option>
+          </select>
+          <input class="field-input" type="date" aria-label="ตั้งแต่วันที่" x-model="txFilters.startDate">
+          <input class="field-input" type="date" aria-label="ถึงวันที่" x-model="txFilters.endDate">
+          <button class="btn btn-primary" type="submit" :disabled="txLoading">ค้นหาประวัติ</button>
+        </form>
+        <div class="table-wrap">
+          <div class="empty" x-show="!transactions.length" x-text="txLoading ? 'กำลังโหลดประวัติ...' : 'ไม่พบประวัติธุรกรรมตามเงื่อนไข'"></div>
+          <table x-show="transactions.length">
+            <thead><tr><th>วันเวลา</th><th>รหัสธุรกรรม</th><th>ประเภท</th><th>อุปกรณ์</th><th>จำนวน</th><th>ผู้เกี่ยวข้อง / ผู้บันทึก</th><th>โครงการ / สถานที่</th><th>สภาพ / หมายเหตุ</th></tr></thead>
+            <tbody>
+              <template x-for="t in transactions" :key="t.transactionId">
+                <tr>
+                  <td x-text="t.timestamp"></td><td x-text="t.transactionId"></td>
+                  <td><span class="badge b-info" x-text="t.type"></span></td>
+                  <td x-text="`${t.equipmentName} (${t.equipmentId})`"></td><td x-text="`${fmtNum(t.quantity)} ${t.unit}`"></td>
+                  <td x-text="[t.personName, t.actorId].filter(Boolean).join(' / ')"></td>
+                  <td x-text="[t.projectName, t.toLocationName || t.fromLocationName].filter(Boolean).join(' • ') || '–'"></td>
+                  <td x-text="[t.condition, t.purpose, t.note].filter(Boolean).join(' • ') || '–'"></td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <div class="panel" x-show="auditLogs !== null">
+        <h3>บันทึกการตรวจสอบ (Audit Log)</h3>
+        <div class="table-wrap">
+          <div class="empty" x-show="auditLogs && !auditLogs.length">ยังไม่มีบันทึกการตรวจสอบ</div>
+          <table x-show="auditLogs && auditLogs.length">
+            <thead><tr><th>เวลา</th><th>ผู้ดำเนินการ</th><th>กิจกรรม</th><th>เป้าหมาย</th><th>เหตุผล</th><th>ก่อน -> หลัง</th></tr></thead>
+            <tbody>
+              <template x-for="l in (auditLogs || [])" :key="l.auditId">
+                <tr><td x-text="l.timestamp"></td><td x-text="l.actorId"></td><td x-text="l.action"></td><td x-text="l.entityId"></td><td x-text="l.reason || '–'"></td>
+                  <td x-text="`${(l.before || '').slice(0, 60)} -> ${(l.after || '').slice(0, 60)}`"></td></tr>
+              </template>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- 9. SETTINGS -->
+    <section x-cloak x-show="ready && tab === 'settings'">
+      <div class="view-header"><h2>ตั้งค่าข้อมูลมาตรฐาน สิทธิ์ผู้ใช้งาน และการบำรุงรักษาระบบ</h2></div>
+      <div class="two-col">
+        <div class="panel">
+          <h3>หมวดหมู่มาตรฐาน (Categories)</h3>
+          <form class="form-grid" style="margin-bottom:10px" x-show="permissions.canManageMasterData" @submit.prevent="saveMaster('category')">
+            <input class="field-input" placeholder="ชื่อหมวดหมู่" required maxlength="100" x-model.trim="settingsForms.category.name">
+            <input class="field-input" placeholder="ชื่อเดิม/Alias คั่นด้วย ," maxlength="200" x-model.trim="settingsForms.category.legacyAliases">
+            <button class="btn btn-primary" type="submit" :disabled="busy">＋ เพิ่มหมวดหมู่</button>
+          </form>
+          <div class="table-wrap"><table>
+            <thead><tr><th>รหัส</th><th>หมวดหมู่</th><th>Aliases</th></tr></thead>
+            <tbody><template x-for="c in masterData.categories" :key="c.id"><tr><td x-text="c.id"></td><td x-text="c.name"></td><td x-text="c.legacyAliases || '–'"></td></tr></template></tbody>
+          </table></div>
+        </div>
+        <div class="panel">
+          <h3>สถานที่จัดเก็บและติดตั้ง (Locations)</h3>
+          <form class="form-grid" style="margin-bottom:10px" x-show="permissions.canManageMasterData" @submit.prevent="saveMaster('location')">
+            <input class="field-input" placeholder="ชื่อสถานที่" required maxlength="120" x-model.trim="settingsForms.location.name">
+            <input class="field-input" placeholder="รายละเอียดสถานที่" maxlength="200" x-model.trim="settingsForms.location.description">
+            <button class="btn btn-primary" type="submit" :disabled="busy">＋ เพิ่มสถานที่</button>
+          </form>
+          <div class="table-wrap"><table>
+            <thead><tr><th>รหัส</th><th>สถานที่</th><th>รายละเอียด</th></tr></thead>
+            <tbody><template x-for="l in masterData.locations" :key="l.id"><tr><td x-text="l.id"></td><td x-text="l.name"></td><td x-text="l.description || '–'"></td></tr></template></tbody>
+          </table></div>
+        </div>
+      </div>
+      <div class="two-col">
+        <div class="panel">
+          <h3>หน่วยนับ (Units & Decimal Precision)</h3>
+          <form class="form-grid" style="margin-bottom:10px" x-show="permissions.canManageMasterData" @submit.prevent="saveMaster('unit')">
+            <input class="field-input" placeholder="ชื่อหน่วย เช่น เมตร, กิโลกรัม" required maxlength="30" x-model.trim="settingsForms.unit.name">
+            <select x-model="settingsForms.unit.decimals">
+              <option value="0">จำนวนเต็มเท่านั้น (0 ตำแหน่ง)</option>
+              <option value="2">ทศนิยม 2 ตำแหน่ง</option>
+              <option value="3">ทศนิยม 3 ตำแหน่ง</option>
+            </select>
+            <button class="btn btn-primary" type="submit" :disabled="busy">บันทึกหน่วยนับ</button>
+          </form>
+          <div class="table-wrap"><table>
+            <thead><tr><th>หน่วยนับ</th><th>ทศนิยม</th></tr></thead>
+            <tbody><template x-for="u in masterData.units" :key="u.name"><tr><td x-text="u.name"></td><td x-text="u.decimals + ' ตำแหน่ง'"></td></tr></template></tbody>
+          </table></div>
+        </div>
+        <div class="panel" x-show="permissions.canManageUsers">
+          <h3>การเข้าถึงผ่านลิงก์ และสิทธิ์ผู้ใช้งาน</h3>
+          <div class="field inset-box">
+            <label for="authModeSelect">โหมดการเข้าถึงสำหรับผู้ที่มีลิงก์ (Link Access Mode)</label>
+            <div class="btn-group" style="margin-top:6px">
+              <select id="authModeSelect" style="flex:1;min-width:200px" x-model="authModeDraft">
+                <option value="PUBLIC_ADMIN">ทุกคนที่มีลิงก์ — ใช้งานได้ทุกฟังก์ชัน (ค่าเริ่มต้น)</option>
+                <option value="PUBLIC_STOREKEEPER">ทุกคนที่มีลิงก์ — สิทธิ์เจ้าหน้าที่คลัง (Storekeeper)</option>
+                <option value="OPEN_USER">ทุกคนที่มีลิงก์ — ยืม-คืนและเบิกวัสดุเท่านั้น (User)</option>
+                <option value="STRICT">เฉพาะอีเมลในตาราง Users เท่านั้น (Strict)</option>
+              </select>
+              <button class="btn btn-soft" type="button" @click="saveAuthMode()">บันทึกโหมด</button>
+            </div>
+            <small>หากอีเมลผู้ใช้ที่เข้าสู่ระบบตรงกับตารางด้านล่าง ระบบจะใช้บทบาทตามที่กำหนดไว้เป็นรายบุคคล</small>
+          </div>
+          <form class="form-grid" style="margin-bottom:10px" @submit.prevent="saveUser()">
+            <input class="field-input" type="email" placeholder="อีเมล Google" required x-model.trim="settingsForms.user.email">
+            <input class="field-input" placeholder="ชื่อที่แสดง" x-model.trim="settingsForms.user.displayName">
+            <select x-model="settingsForms.user.role">
+              <option value="User">User (ผู้ใช้งานทั่วไป)</option>
+              <option value="Storekeeper">Storekeeper (เจ้าหน้าที่คลัง)</option>
+              <option value="Admin">Admin (ผู้ดูแลระบบ)</option>
+            </select>
+            <button class="btn btn-primary" type="submit" :disabled="busy">＋ เพิ่มผู้ใช้</button>
+          </form>
+          <div class="table-wrap">
+            <div class="empty" x-show="!users.length">ยังไม่มีผู้ใช้ที่ลงทะเบียน</div>
+            <table x-show="users.length">
+              <thead><tr><th>รหัส</th><th>อีเมล</th><th>ชื่อ</th><th>บทบาท</th><th>สถานะ</th></tr></thead>
+              <tbody><template x-for="u in users" :key="u.userId"><tr><td x-text="u.userId"></td><td x-text="u.email"></td><td x-text="u.displayName"></td><td><span class="badge b-info" x-text="u.role"></span></td><td x-text="u.isActive ? 'ใช้งาน' : 'ปิดใช้งาน'"></td></tr></template></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+      <div class="panel" x-show="permissions.canBackupRestore">
+        <h3>เครื่องมือบำรุงรักษา สำรองข้อมูล และนำเข้า CSV (เฉพาะ Admin)</h3>
+        <div class="btn-group" style="margin-bottom:12px">
+          <button class="btn btn-ok" type="button" :disabled="busy" @click="adminBackup()">💾 สำรองฐานข้อมูล</button>
+          <button class="btn btn-soft" type="button" :disabled="busy" @click="adminReconcile()">🩺 ตรวจและกู้คืนความสอดคล้องยอด</button>
+          <button class="btn" type="button" :disabled="busy" @click="adminMigrate()">🔄 ตรวจสอบ/รัน Migration v2</button>
+          <button class="btn" type="button" :disabled="busy" @click="adminReload()">⟳ โหลดข้อมูลใหม่จากฐานข้อมูล</button>
+          <button class="btn" type="button" @click="openImport()">📥 นำเข้าอุปกรณ์จาก CSV</button>
+        </div>
+        <p class="eq-sub" style="margin:0 0 10px">หากมีการแก้ไขข้อมูลในฐานข้อมูลโดยตรง (ไม่ผ่านหน้าเว็บนี้) ให้กด “โหลดข้อมูลใหม่จากฐานข้อมูล” เพื่อให้หน้าเว็บแสดงข้อมูลล่าสุด</p>
+        <pre class="admin-out" x-show="adminOut" x-text="adminOut"></pre>
+      </div>
+    </section>
+  </main>
+
+  <!-- ==================== MODALS ==================== -->
+
+  <!-- Equipment detail -->
+  <dialog x-ref="detailModal" @close="detailId = null">
+    <template x-if="detail">
+      <div>
+        <h2 x-text="detail.name"></h2>
+        <p class="sub" x-text="`${detail.id} • ${detail.categoryName} • ${detail.trackingType} • อัปเดตล่าสุด ${detail.updatedAt || '-'}`"></p>
+        <div class="badges" style="margin-bottom:10px"><template x-for="b in detail.statusBadges" :key="b"><span class="badge" :class="badgeClass(b)" x-text="b"></span></template></div>
+        <template x-if="imgUrl(detail)"><div class="preview-box"><img :src="imgUrl(detail)" alt="รูปอุปกรณ์" referrerpolicy="no-referrer" @error="$el.parentElement.style.display = 'none'"></div></template>
+        <div class="detail-kv">
+          <template x-for="f in detailFields" :key="f[0]"><div><span x-text="f[0]"></span><strong x-text="f[1]"></strong></div></template>
+        </div>
+        <div x-show="detail.loans.length">
+          <h4 class="detail-h">ผู้ถือครอง / กำลังยืมปัจจุบัน</h4>
+          <ul class="detail-list"><template x-for="l in detail.loans" :key="l.id"><li x-text="`${l.name} — ค้างคืน ${fmtNum(l.outstandingQuantity)} ${detail.unit} (ยืม ${l.date}${l.dueDate ? ', กำหนดคืน ' + l.dueDate : ''}${l.isOverdue ? ' [เกินกำหนด!]' : ''})`"></li></template></ul>
+        </div>
+        <div x-show="detail.assignments.length">
+          <h4 class="detail-h">ประจำโครงการปัจจุบัน</h4>
+          <ul class="detail-list"><template x-for="a in detail.assignments" :key="a.assignmentId"><li x-text="`${a.projectName} — ${fmtNum(a.remainingQuantity)} ${detail.unit} (ผู้รับผิดชอบ: ${a.responsiblePerson})`"></li></template></ul>
+        </div>
+        <div x-show="detail.assets.length">
+          <h4 class="detail-h" x-text="`Serial Numbers (${detail.assets.length})`"></h4>
+          <p class="eq-sub" x-text="detail.assets.map(a => `${a.assetId}: ${a.serialNumber || '-'} (${a.condition})`).join(' | ')"></p>
+        </div>
+        <div class="modal-actions">
+          <button class="btn btn-primary" type="button" x-show="detail.isActive && detail.trackingType === 'Consumable'" :disabled="detail.available <= 0" @click="fromDetail(e => openStock('issue', e))">เบิกวัสดุ</button>
+          <button class="btn btn-ok" type="button" x-show="detail.isActive && detail.trackingType === 'Consumable' && permissions.canReceiveStock" @click="fromDetail(e => openStock('receive', e))">รับเข้าคลัง</button>
+          <button class="btn btn-primary" type="button" x-show="detail.isActive && detail.trackingType !== 'Consumable' && detail.allowBorrow" :disabled="detail.available <= 0" @click="fromDetail(e => openBorrow(e))">ยืมอุปกรณ์</button>
+          <button class="btn btn-soft" type="button" x-show="detail.isActive && detail.trackingType !== 'Consumable' && detail.allowBorrow && detail.borrowed > 0" @click="fromDetail(e => openReturn(e))">คืนอุปกรณ์</button>
+          <button class="btn" type="button" x-show="detail.isActive && permissions.canManageEquipment" @click="fromDetail(e => openEq(e))">แก้ไขข้อมูล</button>
+          <button class="btn btn-danger" type="button" x-show="detail.isActive && permissions.canDisposeOrDelete" @click="deactivate(detail)">ยกเลิกใช้งาน</button>
+          <button class="btn" type="button" @click="showQR('equipment', detail.id, detail.name)">QR อุปกรณ์</button>
+          <button class="btn" type="button" @click="$refs.detailModal.close()">ปิด</button>
+        </div>
+      </div>
+    </template>
+  </dialog>
+
+  <!-- Add / edit equipment -->
+  <dialog x-ref="eqModal">
+    <form @submit.prevent="submitEq()">
+      <h2 x-text="forms.eq.id ? 'แก้ไขข้อมูลอุปกรณ์: ' + forms.eq.id : 'เพิ่มอุปกรณ์ / วัสดุใหม่'"></h2>
+      <p class="sub" x-text="forms.eq.id ? 'รหัส ID และประวัติเดิมจะไม่เปลี่ยนแปลง (การแก้ข้อมูลหลักไม่เปลี่ยนยอดสต็อก)' : 'ระบบสร้างรหัสอัตโนมัติและบันทึกยอดเริ่มต้นเข้าสมุดบัญชีธุรกรรม'"></p>
+      <div class="form-grid">
+        <div class="field"><label for="eqName">ชื่ออุปกรณ์/วัสดุ *</label><input id="eqName" class="field-input" required maxlength="150" x-model.trim="forms.eq.name" x-ref="eqName"></div>
+        <div class="field"><label for="eqCategory">หมวดหมู่ *</label>
+          <select id="eqCategory" required x-model="forms.eq.categoryId">
+            <template x-for="c in activeCategories" :key="c.id"><option :value="c.id" :selected="c.id === forms.eq.categoryId" x-text="c.name"></option></template>
+          </select>
+        </div>
+        <div class="field"><label for="eqTracking">ประเภทการติดตาม *</label>
+          <select id="eqTracking" required x-model="forms.eq.trackingType" @change="if (forms.eq.trackingType === 'Consumable') forms.eq.allowBorrow = false">
+            <option value="Borrowable">อุปกรณ์ยืม-คืน (Borrowable)</option>
+            <option value="Consumable">วัสดุสิ้นเปลือง (Consumable)</option>
+            <option value="Asset">ครุภัณฑ์ประจำโครงการ (Asset)</option>
+          </select>
+        </div>
+        <div class="field"><label for="eqUnit">หน่วยนับ *</label>
+          <select id="eqUnit" required x-model="forms.eq.unit">
+            <template x-for="u in masterData.units" :key="u.name"><option :value="u.name" :selected="u.name === forms.eq.unit" x-text="u.name + (u.decimals > 0 ? ` (ทศนิยม ${u.decimals} ตำแหน่ง)` : '')"></option></template>
+          </select>
+        </div>
+        <div class="field" x-show="!forms.eq.id">
+          <label for="eqQty">จำนวนเริ่มต้น *</label>
+          <input id="eqQty" class="field-input" type="number" step="any" min="0" :required="!forms.eq.id" x-model.number="forms.eq.quantity">
+          <small>หลังบันทึกแล้ว การปรับยอดต้องทำผ่านรับเข้า/เบิก/ปรับยอด</small>
+        </div>
+        <div class="field"><label for="eqPrice">ราคาต่อหน่วย (บาท)</label><input id="eqPrice" class="field-input" type="number" step="0.01" min="0" x-model.number="forms.eq.unitPrice"></div>
+        <div class="field"><label for="eqMinStock">เกณฑ์แจ้งเตือนใกล้หมด</label><input id="eqMinStock" class="field-input" type="number" step="any" min="0" x-model.number="forms.eq.minimumStock"></div>
+        <div class="field"><label for="eqLocation">สถานที่จัดเก็บ</label>
+          <select id="eqLocation" x-model="forms.eq.locationId">
+            <option value="">– ไม่ระบุ –</option>
+            <template x-for="l in activeLocations" :key="l.id"><option :value="l.id" :selected="l.id === forms.eq.locationId" x-text="l.name"></option></template>
+          </select>
+        </div>
+        <div class="field"><label for="eqBrand">ยี่ห้อ (Brand)</label><input id="eqBrand" class="field-input" maxlength="100" x-model.trim="forms.eq.brand"></div>
+        <div class="field"><label for="eqModel">รุ่น (Model)</label><input id="eqModel" class="field-input" maxlength="100" x-model.trim="forms.eq.model"></div>
+        <div class="field"><label for="eqCondition">สภาพอุปกรณ์</label>
+          <select id="eqCondition" x-model="forms.eq.condition">
+            <template x-for="c in masterData.conditions" :key="c"><option :value="c" :selected="c === forms.eq.condition" x-text="c"></option></template>
+          </select>
+        </div>
+        <div class="field" style="display:flex;align-items:center;padding-top:20px" x-show="forms.eq.trackingType !== 'Consumable'">
+          <label class="check-inline"><input type="checkbox" x-model="forms.eq.allowBorrow"> อนุญาตให้ยืม-คืนได้</label>
+        </div>
+      </div>
+      <div class="field"><label for="eqDesc">รายละเอียด (Description)</label><textarea id="eqDesc" rows="2" maxlength="500" x-model.trim="forms.eq.description"></textarea></div>
+      <div class="field"><label for="eqSpec">ข้อมูลจำเพาะ (Specification)</label><textarea id="eqSpec" rows="2" maxlength="500" x-model.trim="forms.eq.specification"></textarea></div>
+      <div class="field" x-show="!forms.eq.id">
+        <label for="eqSerials">Serial Number (ไม่บังคับ — ใส่หลายรายการคั่นด้วยจุลภาคหรือขึ้นบรรทัดใหม่)</label>
+        <textarea id="eqSerials" rows="2" placeholder="เช่น SN-001, SN-002" x-model.trim="forms.eq.serialNumber"></textarea>
+      </div>
+      <div class="field"><label for="eqNote">หมายเหตุ</label><input id="eqNote" class="field-input" maxlength="300" x-model.trim="forms.eq.note"></div>
+      <div class="field" x-show="forms.eq.id">
+        <label for="eqReason">เหตุผลการแก้ไข (บันทึกใน Audit Log)</label>
+        <input id="eqReason" class="field-input" maxlength="200" placeholder="ระบุเหตุผลการแก้ไขข้อมูล" x-model.trim="forms.eq.reason">
+      </div>
+      <div class="field">
+        <label>รูปภาพอุปกรณ์ (ไม่บังคับ)</label>
+        <div class="btn-group">
+          <button type="button" class="btn btn-soft btn-sm" @click="$refs.eqCamera.click()">📷 ถ่ายรูป</button>
+          <button type="button" class="btn btn-sm" @click="$refs.eqFile.click()">🖼️ เลือกรูป</button>
+        </div>
+        <input type="file" accept="image/*" capture="environment" hidden x-ref="eqCamera" @change="pickPhoto($event)">
+        <input type="file" accept="image/*" hidden x-ref="eqFile" @change="pickPhoto($event)">
+        <div class="preview-box" x-show="photo.preview"><img :src="photo.preview" alt="ตัวอย่างรูป"></div>
+      </div>
+      <div class="error-box" x-show="errors.eq" x-text="errors.eq"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn" @click="$refs.eqModal.close()">ยกเลิก</button>
+        <button type="submit" class="btn btn-primary" :disabled="busy" x-text="busy ? 'กำลังบันทึก...' : (forms.eq.id ? 'บันทึกการแก้ไข' : 'บันทึกอุปกรณ์ใหม่')"></button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Borrow -->
+  <dialog x-ref="borrowModal">
+    <form @submit.prevent="submitBorrow()">
+      <h2>ยืมอุปกรณ์</h2>
+      <p class="sub" x-text="borrowEq ? `พร้อมใช้งาน ${fmtNum(borrowEq.available)} ${borrowEq.unit}` : ''"></p>
+      <div class="field"><label for="borEq">เลือกอุปกรณ์ *</label>
+        <select id="borEq" required x-model="forms.borrow.equipmentId" @change="forms.borrow.assetId = ''">
+          <template x-for="e in borrowables" :key="e.id"><option :value="e.id" :selected="e.id === forms.borrow.equipmentId" x-text="`${e.name} (${e.id}) — พร้อมใช้ ${fmtNum(e.available)} ${e.unit}`"></option></template>
+        </select>
+      </div>
+      <div class="form-grid">
+        <div class="field"><label for="borName">ชื่อผู้ยืม *</label><input id="borName" class="field-input" required maxlength="120" x-model.trim="forms.borrow.borrowerName"></div>
+        <div class="field"><label for="borQty">จำนวนที่ยืม *</label><input id="borQty" class="field-input" type="number" required :min="minFor(borrowEq)" :step="stepFor(borrowEq)" :max="borrowEq ? borrowEq.available : null" x-model.number="forms.borrow.quantity"></div>
+        <div class="field"><label for="borDue">วันเวลากำหนดคืน</label><input id="borDue" class="field-input" type="datetime-local" x-model="forms.borrow.dueDate"></div>
+        <div class="field"><label for="borLoc">สถานที่ใช้งาน</label>
+          <select id="borLoc" x-model="forms.borrow.locationId">
+            <option value="">– ไม่ระบุ –</option>
+            <template x-for="l in activeLocations" :key="l.id"><option :value="l.id" x-text="l.name"></option></template>
+          </select>
+        </div>
+        <div class="field"><label for="borCond">สภาพก่อนยืม</label>
+          <select id="borCond" x-model="forms.borrow.beforeCondition">
+            <option value="พร้อมใช้งาน">พร้อมใช้งาน</option>
+            <option value="ชำรุดเล็กน้อย (ใช้งานได้)">ชำรุดเล็กน้อย (ใช้งานได้)</option>
+          </select>
+        </div>
+        <div class="field"><label for="borAsset">ระบุ Serial Number (ถ้ามี)</label>
+          <select id="borAsset" x-model="forms.borrow.assetId">
+            <option value="">– ไม่ระบุรายชิ้น –</option>
+            <template x-for="a in (borrowEq ? borrowEq.assets : [])" :key="a.assetId"><option :value="a.assetId" x-text="`${a.assetId} — S/N: ${a.serialNumber || '-'}`"></option></template>
+          </select>
+        </div>
+      </div>
+      <div class="field"><label for="borPurpose">วัตถุประสงค์การใช้งาน</label><input id="borPurpose" class="field-input" maxlength="200" x-model.trim="forms.borrow.purpose"></div>
+      <div class="field"><label for="borNote">หมายเหตุ</label><input id="borNote" class="field-input" maxlength="200" x-model.trim="forms.borrow.note"></div>
+      <div class="error-box" x-show="errors.borrow" x-text="errors.borrow"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn" @click="$refs.borrowModal.close()">ยกเลิก</button>
+        <button type="submit" class="btn btn-primary" :disabled="busy">ยืนยันการยืม</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Return (partial & condition aware) -->
+  <dialog x-ref="returnModal">
+    <form @submit.prevent="submitReturn()">
+      <h2>คืนอุปกรณ์ (รองรับคืนบางส่วน)</h2>
+      <p class="sub" x-text="returnEq ? `${returnEq.name} (${returnEq.id}) — หน่วย: ${returnEq.unit}` : ''"></p>
+      <div class="field"><label for="retLoan">เลือกรายการยืมที่ค้างคืน *</label>
+        <select id="retLoan" required x-model="forms.ret.loanId" @change="syncReturnQty()">
+          <template x-for="l in (returnEq ? returnEq.loans : [])" :key="l.id"><option :value="l.id" :selected="l.id === forms.ret.loanId" x-text="`${l.name} • ค้างคืน ${fmtNum(l.outstandingQuantity)}/${fmtNum(l.borrowedQuantity)} ${returnEq.unit} • ยืม ${l.date}`"></option></template>
+        </select>
+      </div>
+      <div class="form-grid">
+        <div class="field"><label for="retQty">จำนวนที่คืน *</label><input id="retQty" class="field-input" type="number" required :min="minFor(returnEq)" :step="stepFor(returnEq)" :max="returnLoan ? returnLoan.outstandingQuantity : null" x-model.number="forms.ret.quantity"></div>
+        <div class="field"><label for="retCond">สภาพหลังคืน *</label>
+          <select id="retCond" x-model="forms.ret.condition">
+            <option value="พร้อมใช้งาน">พร้อมใช้งาน (เพิ่มยอดพร้อมใช้)</option>
+            <option value="ชำรุด">ชำรุด (แยกเข้ากลุ่มชำรุด ไม่เพิ่มยอดพร้อมใช้)</option>
+            <option value="สูญหาย">สูญหาย (บันทึกสูญหาย)</option>
+          </select>
+        </div>
+      </div>
+      <div class="field"><label for="retNote">หมายเหตุการคืน</label><input id="retNote" class="field-input" maxlength="200" x-model.trim="forms.ret.note"></div>
+      <div class="error-box" x-show="errors.ret" x-text="errors.ret"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn" @click="$refs.returnModal.close()">ยกเลิก</button>
+        <button type="submit" class="btn btn-primary" :disabled="busy">ยืนยันการคืน</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Receive / issue stock -->
+  <dialog x-ref="stockModal">
+    <form @submit.prevent="submitStock()">
+      <h2 x-text="forms.stock.mode === 'issue' ? 'เบิกวัสดุสิ้นเปลือง' : 'รับวัสดุ/อุปกรณ์เข้าคลัง'"></h2>
+      <p class="sub" x-text="forms.stock.mode === 'issue' ? 'เบิกออกแล้วลดยอดคงเหลือทันที (รองรับทศนิยมสำหรับหน่วยวัด เช่น 2.5 เมตร)' : 'รับเข้าแล้วเพิ่มยอดพร้อมใช้งานในคลัง'"></p>
+      <div class="field"><label for="stkEq">เลือกรายการ *</label>
+        <select id="stkEq" required x-model="forms.stock.equipmentId">
+          <template x-for="e in stockList" :key="e.id"><option :value="e.id" :selected="e.id === forms.stock.equipmentId" x-text="`${e.name} (${e.id}) — คงเหลือ ${fmtNum(e.available)} ${e.unit}`"></option></template>
+        </select>
+      </div>
+      <div class="form-grid">
+        <div class="field"><label for="stkQty">จำนวน *</label>
+          <input id="stkQty" class="field-input" type="number" required :min="minFor(stockEq)" :step="stepFor(stockEq)" :max="forms.stock.mode === 'issue' && stockEq ? stockEq.available : null" x-model.number="forms.stock.quantity">
+          <small x-text="stockEq ? `หน่วย: ${stockEq.unit} (${stockEq.unitDecimals > 0 ? 'รองรับทศนิยมสูงสุด ' + stockEq.unitDecimals + ' ตำแหน่ง' : 'จำนวนเต็มเท่านั้น'}) | คงเหลือ ${fmtNum(stockEq.available)}` : ''"></small>
+        </div>
+        <div class="field"><label for="stkPerson" x-text="forms.stock.mode === 'issue' ? 'ชื่อผู้เบิก *' : 'ผู้รับเข้า / ผู้ส่งมอบ *'"></label><input id="stkPerson" class="field-input" required maxlength="120" x-model.trim="forms.stock.personName"></div>
+        <div class="field" x-show="forms.stock.mode === 'issue'"><label for="stkProj">โครงการที่อ้างอิง (ไม่บังคับ)</label>
+          <select id="stkProj" x-model="forms.stock.projectId">
+            <option value="">– ไม่ระบุโครงการ –</option>
+            <template x-for="p in masterData.projects" :key="p.id"><option :value="p.id" x-text="p.name"></option></template>
+          </select>
+        </div>
+        <div class="field"><label for="stkPurpose">วัตถุประสงค์</label><input id="stkPurpose" class="field-input" maxlength="200" x-model.trim="forms.stock.purpose"></div>
+      </div>
+      <div class="field"><label for="stkNote">หมายเหตุ</label><input id="stkNote" class="field-input" maxlength="200" x-model.trim="forms.stock.note"></div>
+      <div class="error-box" x-show="errors.stock" x-text="errors.stock"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn" @click="$refs.stockModal.close()">ยกเลิก</button>
+        <button type="submit" class="btn btn-primary" :disabled="busy">ยืนยัน</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Project -->
+  <dialog x-ref="projectModal">
+    <form @submit.prevent="submitProject()">
+      <h2>เพิ่มโครงการใหม่</h2>
+      <div class="field"><label for="prjName">ชื่อโครงการ *</label><input id="prjName" class="field-input" required maxlength="150" x-model.trim="forms.project.name"></div>
+      <div class="form-grid">
+        <div class="field"><label for="prjResp">ผู้รับผิดชอบโครงการ</label><input id="prjResp" class="field-input" maxlength="120" x-model.trim="forms.project.responsiblePerson"></div>
+        <div class="field"><label for="prjLoc">สถานที่ติดตั้งหลัก</label>
+          <select id="prjLoc" x-model="forms.project.locationId">
+            <option value="">– ไม่ระบุ –</option>
+            <template x-for="l in activeLocations" :key="l.id"><option :value="l.id" x-text="l.name"></option></template>
+          </select>
+        </div>
+      </div>
+      <div class="field"><label for="prjNote">หมายเหตุ</label><input id="prjNote" class="field-input" maxlength="200" x-model.trim="forms.project.note"></div>
+      <div class="error-box" x-show="errors.project" x-text="errors.project"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn" @click="$refs.projectModal.close()">ยกเลิก</button>
+        <button type="submit" class="btn btn-primary" :disabled="busy">บันทึกโครงการ</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Assign to project -->
+  <dialog x-ref="assignModal">
+    <form @submit.prevent="submitAssign()">
+      <h2>จัดสรรอุปกรณ์ประจำโครงการ</h2>
+      <div class="form-grid">
+        <div class="field"><label for="asgProj">โครงการ *</label>
+          <select id="asgProj" required x-model="forms.assign.projectId">
+            <template x-for="p in masterData.projects" :key="p.id"><option :value="p.id" :selected="p.id === forms.assign.projectId" x-text="p.name"></option></template>
+          </select>
+        </div>
+        <div class="field"><label for="asgEq">อุปกรณ์/ครุภัณฑ์ *</label>
+          <select id="asgEq" required x-model="forms.assign.equipmentId" @change="forms.assign.assetId = ''">
+            <template x-for="e in assignables" :key="e.id"><option :value="e.id" :selected="e.id === forms.assign.equipmentId" x-text="`${e.name} (${e.id}) — พร้อมใช้ ${fmtNum(e.available)} ${e.unit}`"></option></template>
+          </select>
+        </div>
+        <div class="field"><label for="asgQty">จำนวน *</label><input id="asgQty" class="field-input" type="number" required :min="minFor(assignEq)" :step="stepFor(assignEq)" x-model.number="forms.assign.quantity"></div>
+        <div class="field"><label for="asgResp">ผู้รับผิดชอบ *</label><input id="asgResp" class="field-input" required maxlength="120" x-model.trim="forms.assign.responsiblePerson"></div>
+        <div class="field"><label for="asgLoc">สถานที่ติดตั้ง</label>
+          <select id="asgLoc" x-model="forms.assign.locationId">
+            <option value="">– ตามสถานที่โครงการ –</option>
+            <template x-for="l in activeLocations" :key="l.id"><option :value="l.id" x-text="l.name"></option></template>
+          </select>
+        </div>
+        <div class="field"><label for="asgAsset">Serial Number (ถ้ามี)</label>
+          <select id="asgAsset" x-model="forms.assign.assetId">
+            <option value="">– ไม่ระบุรายชิ้น –</option>
+            <template x-for="a in (assignEq ? assignEq.assets : [])" :key="a.assetId"><option :value="a.assetId" x-text="`${a.assetId} (${a.serialNumber || '-'})`"></option></template>
+          </select>
+        </div>
+      </div>
+      <div class="field"><label for="asgNote">หมายเหตุ</label><input id="asgNote" class="field-input" maxlength="200" x-model.trim="forms.assign.note"></div>
+      <div class="error-box" x-show="errors.assign" x-text="errors.assign"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn" @click="$refs.assignModal.close()">ยกเลิก</button>
+        <button type="submit" class="btn btn-primary" :disabled="busy">ยืนยันการจัดสรร</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Return from project / transfer -->
+  <dialog x-ref="projActionModal">
+    <form @submit.prevent="submitProjAction()">
+      <h2 x-text="forms.projAction.mode === 'return' ? 'นำอุปกรณ์กลับเข้าคลัง' : 'เคลื่อนย้ายสถานที่ติดตั้ง'"></h2>
+      <p class="sub" x-text="forms.projAction.summary"></p>
+      <div class="form-grid">
+        <div class="field" x-show="forms.projAction.mode === 'return'"><label for="paQty">จำนวน *</label><input id="paQty" class="field-input" type="number" step="any" min="0.001" :required="forms.projAction.mode === 'return'" :max="forms.projAction.max" x-model.number="forms.projAction.quantity"></div>
+        <div class="field" x-show="forms.projAction.mode === 'return'"><label for="paCond">สภาพเมื่อนำกลับ</label>
+          <select id="paCond" x-model="forms.projAction.condition">
+            <option value="พร้อมใช้งาน">พร้อมใช้งาน</option>
+            <option value="ชำรุด">ชำรุด</option>
+            <option value="สูญหาย">สูญหาย</option>
+          </select>
+        </div>
+        <div class="field"><label for="paLoc">สถานที่ปลายทาง</label>
+          <select id="paLoc" x-model="forms.projAction.toLocationId">
+            <template x-for="l in activeLocations" :key="l.id"><option :value="l.id" :selected="l.id === forms.projAction.toLocationId" x-text="l.name"></option></template>
+          </select>
+        </div>
+      </div>
+      <div class="field"><label for="paNote">หมายเหตุ</label><input id="paNote" class="field-input" maxlength="200" x-model.trim="forms.projAction.note"></div>
+      <div class="error-box" x-show="errors.projAction" x-text="errors.projAction"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn" @click="$refs.projActionModal.close()">ยกเลิก</button>
+        <button type="submit" class="btn btn-primary" :disabled="busy">ยืนยัน</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Add asset instance (serial number) -->
+  <dialog x-ref="assetModal">
+    <form @submit.prevent="submitAsset()">
+      <h2>เพิ่มทะเบียนครุภัณฑ์รายชิ้น (Serial Number)</h2>
+      <div class="field"><label for="astEq">เลือกอุปกรณ์ *</label>
+        <select id="astEq" required x-model="forms.asset.equipmentId">
+          <template x-for="e in activeEquipment" :key="e.id"><option :value="e.id" :selected="e.id === forms.asset.equipmentId" x-text="`${e.name} (${e.id})`"></option></template>
+        </select>
+      </div>
+      <div class="form-grid">
+        <div class="field"><label for="astSn">Serial Number *</label><input id="astSn" class="field-input" required maxlength="120" x-model.trim="forms.asset.serialNumber"></div>
+        <div class="field"><label for="astLoc">สถานที่</label>
+          <select id="astLoc" x-model="forms.asset.locationId">
+            <option value="">– ไม่ระบุ –</option>
+            <template x-for="l in activeLocations" :key="l.id"><option :value="l.id" x-text="l.name"></option></template>
+          </select>
+        </div>
+      </div>
+      <div class="field"><label for="astNote">หมายเหตุ</label><input id="astNote" class="field-input" maxlength="200" x-model.trim="forms.asset.note"></div>
+      <div class="error-box" x-show="errors.asset" x-text="errors.asset"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn" @click="$refs.assetModal.close()">ยกเลิก</button>
+        <button type="submit" class="btn btn-primary" :disabled="busy">บันทึก</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Change condition / dispose -->
+  <dialog x-ref="condModal">
+    <form @submit.prevent="submitCondition()">
+      <h2>เปลี่ยนสภาพอุปกรณ์ / ส่งซ่อม / ตัดจำหน่าย</h2>
+      <div class="field"><label for="cndEq">เลือกอุปกรณ์ *</label>
+        <select id="cndEq" required x-model="forms.cond.equipmentId">
+          <template x-for="e in activeEquipment" :key="e.id"><option :value="e.id" :selected="e.id === forms.cond.equipmentId" x-text="`${e.name} (${e.id}) — ว่าง ${fmtNum(e.available)} | ชำรุด ${fmtNum(e.damaged)} | ซ่อม ${fmtNum(e.repair)}`"></option></template>
+        </select>
+      </div>
+      <div class="form-grid">
+        <div class="field"><label for="cndFrom">จากกลุ่มสถานะ *</label>
+          <select id="cndFrom" required x-model="forms.cond.fromBucket">
+            <option value="AVAILABLE">พร้อมใช้งาน</option>
+            <option value="DAMAGED">ชำรุด</option>
+            <option value="REPAIR">ส่งซ่อม</option>
+            <option value="LOST">สูญหาย</option>
+            <option value="RETIRED">ยกเลิกการใช้งาน</option>
+          </select>
+        </div>
+        <div class="field"><label for="cndTo">ไปยังกลุ่มสถานะ *</label>
+          <select id="cndTo" required x-model="forms.cond.toBucket">
+            <option value="DAMAGED">ชำรุด</option>
+            <option value="REPAIR">ส่งซ่อม</option>
+            <option value="AVAILABLE">พร้อมใช้งาน (ซ่อมเสร็จ)</option>
+            <option value="LOST">สูญหาย</option>
+            <option value="RETIRED">ยกเลิกการใช้งาน</option>
+            <option value="DISPOSE">ตัดจำหน่ายออกจากบัญชี (Admin)</option>
+          </select>
+        </div>
+        <div class="field"><label for="cndQty">จำนวน *</label><input id="cndQty" class="field-input" type="number" step="any" min="0.001" required x-model.number="forms.cond.quantity"></div>
+      </div>
+      <div class="field"><label for="cndReason">เหตุผล *</label><input id="cndReason" class="field-input" required maxlength="250" placeholder="ระบุอาการชำรุด ใบส่งซ่อม หรือเหตุผล" x-model.trim="forms.cond.reason"></div>
+      <div class="error-box" x-show="errors.cond" x-text="errors.cond"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn" @click="$refs.condModal.close()">ยกเลิก</button>
+        <button type="submit" class="btn btn-primary" :disabled="busy">ดำเนินการ</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Stock take / direct adjust -->
+  <dialog x-ref="stModal">
+    <form @submit.prevent="submitSt()">
+      <h2 x-text="forms.st.mode === 'adjust' ? 'ปรับยอดสต็อกโดยตรง (Admin)' : 'บันทึกการตรวจนับสต็อก (Stock Take)'"></h2>
+      <p class="sub" x-text="forms.st.mode === 'adjust' ? 'ระบบจะสร้างธุรกรรม ADJUST และบันทึก Audit Log ทันที' : 'หากพบผลต่าง รายการจะรอ Admin อนุมัติก่อนปรับยอดจริง'"></p>
+      <div class="field"><label for="stEq">เลือกอุปกรณ์/วัสดุ *</label>
+        <select id="stEq" required x-model="forms.st.equipmentId">
+          <template x-for="e in activeEquipment" :key="e.id"><option :value="e.id" :selected="e.id === forms.st.equipmentId" x-text="`${e.name} (${e.id}) — ระบบ ${fmtNum(e.available)} ${e.unit}`"></option></template>
+        </select>
+      </div>
+      <div class="form-grid">
+        <div class="field"><label>ยอดพร้อมใช้ในระบบ</label><input class="field-input" readonly :value="stEq ? `${fmtNum(stEq.available)} ${stEq.unit}` : ''"></div>
+        <div class="field"><label for="stCounted">จำนวนที่นับได้จริง *</label><input id="stCounted" class="field-input" type="number" min="0" required :step="stepFor(stEq)" x-model="forms.st.counted"></div>
+      </div>
+      <div style="font-size:14px;font-weight:600;margin-bottom:10px" :style="`color:${stVariance === 0 ? 'var(--ok-ink)' : 'var(--err-ink)'}`" x-show="stVariance !== null" x-text="stVariance === null ? '' : `ผลต่าง: ${stVariance > 0 ? '+' : ''}${fmtNum(stVariance)} ${stEq.unit}`"></div>
+      <div class="field"><label for="stReason">หมายเหตุ / เหตุผล *</label><input id="stReason" class="field-input" required maxlength="250" x-model.trim="forms.st.reason"></div>
+      <div class="error-box" x-show="errors.st" x-text="errors.st"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn" @click="$refs.stModal.close()">ยกเลิก</button>
+        <button type="submit" class="btn btn-primary" :disabled="busy">บันทึก</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- QR single -->
+  <dialog x-ref="qrModal">
+    <h2 x-text="qr.title"></h2>
+    <div id="qrCanvas" x-ref="qrCanvas"></div>
+    <p style="text-align:center"><a :href="qr.link" target="_blank" rel="noopener">เปิดลิงก์โดยตรง</a></p>
+    <div class="modal-actions">
+      <button type="button" class="btn btn-soft" @click="saveQrPng()">⬇ บันทึก PNG</button>
+      <button type="button" class="btn" @click="$refs.qrModal.close()">ปิด</button>
+    </div>
+  </dialog>
+
+  <!-- QR scan (image + optional live camera) -->
+  <dialog x-ref="scanModal" @close="stopLiveCamera()">
+    <h2>สแกน QR Code</h2>
+    <p class="sub">ถ่ายรูป/เลือกรูป QR หรือเปิดกล้องสด (หากเบราว์เซอร์รองรับ)</p>
+    <div class="btn-group" style="margin-bottom:10px">
+      <button type="button" class="btn btn-primary" x-show="!scan.live" @click="startLiveCamera()">📹 เปิดกล้องสด</button>
+      <button type="button" class="btn" x-show="scan.live" @click="stopLiveCamera()">⏹ ปิดกล้อง</button>
+    </div>
+    <div id="liveVideoWrap" x-show="scan.live"><video id="liveVideo" x-ref="liveVideo" playsinline muted></video></div>
+    <div class="field">
+      <label for="scanFileInput">หรือถ่ายรูป / เลือกรูปภาพ QR Code</label>
+      <input id="scanFileInput" class="field-input" type="file" accept="image/*" capture="environment" x-ref="scanFile" @change="scanFromFile($event)">
+    </div>
+    <div class="error-box" x-show="scan.error" x-text="scan.error"></div>
+    <div class="modal-actions"><button type="button" class="btn" @click="$refs.scanModal.close()">ปิด</button></div>
+  </dialog>
+
+  <!-- Batch QR print -->
+  <dialog x-ref="batchModal" style="width:min(780px,calc(100% - 24px))">
+    <h2>พิมพ์ QR Code หลายรายการ (A4)</h2>
+    <p class="sub">เลือกอุปกรณ์ หมวดหมู่ หรือสถานที่จัดเก็บ สูงสุด 500 ป้ายต่อรอบ</p>
+    <div class="form-grid">
+      <div class="field"><label for="batchKind">ประเภท QR</label>
+        <select id="batchKind" x-model="batch.kind" @change="refreshBatch()">
+          <option value="equipment">อุปกรณ์</option>
+          <option value="category">หมวดหมู่</option>
+          <option value="location">สถานที่จัดเก็บ</option>
+          <option value="all">ทั้งหมด</option>
+        </select>
+      </div>
+      <div class="field"><label for="batchCat">กรองหมวดหมู่</label>
+        <select id="batchCat" x-model="batch.categoryId" @change="refreshBatch()">
+          <option value="">ทุกหมวดหมู่</option>
+          <template x-for="c in activeCategories" :key="c.id"><option :value="c.id" x-text="c.name"></option></template>
+        </select>
+      </div>
+      <div class="field"><label for="batchSize">ขนาดป้าย</label>
+        <select id="batchSize" x-model="batch.size">
+          <option value="3">กลาง (3 คอลัมน์)</option>
+          <option value="2">ใหญ่ (2 คอลัมน์)</option>
+          <option value="4">เล็ก (4 คอลัมน์)</option>
+        </select>
+      </div>
+      <div class="field"><label for="batchCopies">จำนวนป้ายต่อรายการ</label><input id="batchCopies" class="field-input" type="number" min="1" max="100" x-model.number="batch.copies" @input="batch.preview = []"></div>
+    </div>
+    <div class="btn-group">
+      <button type="button" class="btn btn-sm" @click="setBatchAll(true)">เลือกทั้งหมด</button>
+      <button type="button" class="btn btn-sm" @click="setBatchAll(false)">ยกเลิกทั้งหมด</button>
+      <span style="font-size:13px;color:var(--muted)" x-text="`เลือก ${batchSelected.length} รายการ (${batchSelected.length * (batch.copies || 1)} ป้าย)`"></span>
+    </div>
+    <div class="batch-list">
+      <template x-for="(item, idx) in batch.items" :key="item.kind + item.value">
+        <label><input type="checkbox" x-model="item.checked" @change="batch.preview = []"><span x-text="`${item.title} — ${item.sub}`"></span></label>
+      </template>
+    </div>
+    <div class="error-box" x-show="batch.error" x-text="batch.error"></div>
+    <button type="button" class="btn btn-soft btn-sm" :disabled="batch.busy" @click="runBatch(false)">สร้างตัวอย่างป้าย</button>
+    <div class="batch-sheet">
+      <template x-for="(l, i) in batch.preview" :key="i">
+        <div class="batch-label"><img :src="l.src" :alt="'QR ' + l.title"><strong x-text="l.title"></strong><small x-text="l.sub"></small></div>
+      </template>
+    </div>
+    <div class="modal-actions">
+      <button type="button" class="btn" @click="$refs.batchModal.close()">ปิด</button>
+      <button type="button" class="btn btn-primary" :disabled="batch.busy" @click="runBatch(true)">🖨️ พิมพ์ / บันทึก PDF</button>
+    </div>
+  </dialog>
+
+  <!-- CSV import -->
+  <dialog x-ref="importModal">
+    <h2>นำเข้าอุปกรณ์จาก CSV</h2>
+    <p class="sub">รูปแบบคอลัมน์: Name,Category,TrackingType,Unit,Quantity,UnitPrice,MinimumStock,Brand,Model,Description</p>
+    <div class="field"><input class="field-input" type="file" accept=".csv,text/csv" x-ref="importFile" @change="parseImport($event)"></div>
+    <div style="font-size:13px;max-height:200px;overflow:auto;margin-bottom:10px" x-text="importCsv.preview"></div>
+    <div class="error-box" x-show="importCsv.error" x-text="importCsv.error"></div>
+    <div class="modal-actions">
+      <button type="button" class="btn" @click="$refs.importModal.close()">ปิด</button>
+      <button type="button" class="btn btn-primary" :disabled="busy || !importCsv.rows.length" @click="submitImport()">ยืนยันนำเข้า</button>
+    </div>
+  </dialog>
+
+  <!-- Critical confirmation (FR-10-08) -->
+  <dialog x-ref="confirmModal" style="width:min(460px,calc(100% - 24px))" @cancel.prevent="answerConfirm(false)">
+    <h2 x-text="confirm.title"></h2>
+    <p class="sub" x-text="confirm.message"></p>
+    <div class="field" x-show="confirm.requireReason">
+      <label for="cfmReason">เหตุผล *</label>
+      <input id="cfmReason" class="field-input" maxlength="250" placeholder="กรุณาระบุเหตุผล" x-model.trim="confirm.reason" x-ref="cfmReason" @keydown.enter.prevent="answerConfirm(true)">
+    </div>
+    <div class="modal-actions">
+      <button type="button" class="btn" @click="answerConfirm(false)">ยกเลิก</button>
+      <button type="button" class="btn btn-danger" @click="answerConfirm(true)" x-text="confirm.okText"></button>
+    </div>
+  </dialog>
+
+  <section id="printArea" aria-hidden="true" :style="printVars">
+    <div class="batch-sheet">
+      <template x-for="(l, i) in printLabels" :key="i">
+        <div class="batch-label"><img :src="l.src" :alt="'QR ' + l.title"><strong x-text="l.title"></strong><small x-text="l.sub"></small></div>
+      </template>
+    </div>
+  </section>
+  <div class="toast" role="status" popover="manual" x-ref="toast" x-cloak x-show="toastMsg" x-text="toastMsg"></div>
+</body>
+</html>
