@@ -35,6 +35,23 @@ def default_frontend_dir() -> Path:
     return built if (built / 'index.html').is_file() else PROJECT_DIR / 'frontend'
 
 
+def stored_secret_key(data_dir: Path) -> str:
+    """Session-signing key kept next to the database, so sign-ins survive a restart even when
+    SECRET_KEY is not configured. Returns '' when the folder is not writable."""
+    path = data_dir / 'secret.key'
+    try:
+        if path.is_file():
+            return path.read_text(encoding='utf-8').strip()
+        data_dir.mkdir(parents=True, exist_ok=True)
+        key = secrets.token_hex(32)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, 'w', encoding='utf-8') as fh:
+            fh.write(key)
+        return key
+    except OSError:
+        return ''
+
+
 def _flag(name: str, default: bool = False) -> bool:
     v = os.environ.get(name)
     return default if v is None else v.strip().lower() in ('1', 'true', 'yes', 'on')
@@ -89,8 +106,7 @@ class Settings:
         s.owner_email = env('OWNER_EMAIL', '').strip().lower()
         s.trusted_email_header = env('TRUSTED_EMAIL_HEADER', '').strip()
         s.google_client_id = env('GOOGLE_CLIENT_ID', '').strip()
-        if env('SECRET_KEY'):
-            s.secret_key = env('SECRET_KEY')
+        s.secret_key = env('SECRET_KEY') or stored_secret_key(s.data_dir) or s.secret_key
         s.public_base_url = env('PUBLIC_BASE_URL', '').strip()
         s.smtp_host = env('SMTP_HOST', '').strip()
         s.smtp_port = int(env('SMTP_PORT', s.smtp_port))

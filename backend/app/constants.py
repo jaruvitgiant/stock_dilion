@@ -54,11 +54,12 @@ class TX_STATE:
 
 
 class ROLES:
+    SUPERADMIN = 'SuperAdmin'      # everything an Admin can do + user accounts and the access mode
     ADMIN = 'Admin'
     STOREKEEPER = 'Storekeeper'
     USER = 'User'
-    ALL = ('Admin', 'Storekeeper', 'User')
-    STAFF = ('Admin', 'Storekeeper')
+    ALL = ('SuperAdmin', 'Admin', 'Storekeeper', 'User')
+    STAFF = ('SuperAdmin', 'Admin', 'Storekeeper')
 
 
 CONDITIONS = ['พร้อมใช้งาน', 'ชำรุด', 'ส่งซ่อม', 'สูญหาย', 'ยกเลิกการใช้งาน']
@@ -127,7 +128,7 @@ SHEETS = {
     ]),
     'categories': ('Categories', ['CategoryID', 'Name', 'IsActive', 'LegacyAliases']),
     'locations': ('Locations', ['LocationID', 'Name', 'Description', 'IsActive']),
-    'users': ('Users', ['UserID', 'VerifiedEmail', 'DisplayName', 'Role', 'IsActive']),
+    'users': ('Users', ['UserID', 'VerifiedEmail', 'DisplayName', 'Role', 'IsActive', 'Username', 'PasswordHash']),
     'audit': ('AuditLog', [
         'AuditID', 'ActorID', 'Action', 'EntityID', 'Before', 'After', 'Reason', 'Timestamp', 'RequestID',
     ]),

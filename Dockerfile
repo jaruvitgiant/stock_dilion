@@ -22,6 +22,8 @@ COPY backend/pyproject.toml backend/uv.lock ./
 RUN uv sync --frozen --no-dev
 
 COPY backend/app ./app
+# a named volume mounted here (DATA_VOLUME=hub_data, used on Windows) starts out owned by the app user
+RUN mkdir -p data && chown 1000:1000 data
 COPY --from=web /web/out /app/frontend
 
 EXPOSE 8000

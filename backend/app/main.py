@@ -113,6 +113,8 @@ def create_app(settings: Settings | None = None, backend: Backend | None = None)
             state = build_state(user, period)
         return {'ok': True, 'result': result, 'state': state, 'sync': db.sync_status()}
 
+    throttle = auth.LoginThrottle()
+
     def require_admin(user: dict, label: str) -> None:
         core.require_role(user, (ROLES.ADMIN,), label)
 
@@ -121,15 +123,60 @@ def create_app(settings: Settings | None = None, backend: Backend | None = None)
     def auth_config():
         with db.lock:
             mode = core.get_auth_mode(db, settings.default_auth_mode)
-        return {'googleClientId': settings.google_client_id, 'authMode': mode}
+            return {'googleClientId': settings.google_client_id, 'authMode': mode,
+                    'passwordLogin': reports.has_password_users(db),
+                    'hasSuperAdmin': reports.has_superadmin(db)}
 
     @app.post('/api/auth/google')
     def auth_google(body: schemas.GoogleLoginIn, request: Request):
         email = auth.verify_google_credential(body.credential, settings.google_client_id)
         res = JSONResponse({'ok': True, 'email': email})
-        res.set_cookie(auth.COOKIE_NAME, auth.make_session_token(email, settings.secret_key),
-                       max_age=auth.SESSION_TTL, httponly=True, samesite='lax',
-                       secure=request.url.scheme == 'https')
+        auth.set_session_cookie(res, request, email, settings.secret_key)
+        return res
+
+    @app.post('/api/auth/login')
+    def auth_login(body: schemas.LoginIn, request: Request):
+        """Username + password sign-in for the accounts a SuperAdmin created."""
+        name = key_(body.username).lower()
+        throttle_key = (request.client.host if request.client else '', name)
+        wait = throttle.retry_after(throttle_key)
+        if wait:
+            raise AppError(f'ใส่รหัสผ่านผิดหลายครั้ง กรุณารอ {wait // 60 + 1} นาทีแล้วลองใหม่', 429)
+        with db.lock:
+            row = reports.find_login_row(db, name)
+            user_id, stored = (key_(row[0]), key_(row[6])) if row else ('', '')
+        # the slow hash check runs outside the lock so it never blocks other requests
+        if stored:
+            ok = auth.verify_password(body.password, stored)
+        else:
+            auth.burn_password_check(body.password)
+            ok = False
+        if not ok:
+            throttle.fail(throttle_key)
+            raise AppError('ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง', 401)
+        throttle.reset(throttle_key)
+        res = JSONResponse({'ok': True})
+        auth.set_session_cookie(res, request, auth.user_subject(user_id, stored), settings.secret_key)
+        return res
+
+    @app.post('/api/auth/setup')
+    def auth_setup(body: schemas.SetupIn, request: Request):
+        """First run only: create the first SuperAdmin and sign them in."""
+        with db.session():
+            created = reports.create_first_superadmin(db, current_user(request), body.data(),
+                                                      settings.default_auth_mode)
+        res = JSONResponse({'ok': True})
+        auth.set_session_cookie(res, request, auth.user_subject(created['userId'], created['passwordHash']),
+                                settings.secret_key)
+        return res
+
+    @app.post('/api/auth/password')
+    def auth_password(body: schemas.PasswordChangeIn, request: Request):
+        with db.session():
+            user = current_user(request)
+            stored = reports.change_own_password(db, user, body.currentPassword, body.newPassword)
+        res = JSONResponse({'ok': True})    # the old cookie died with the old password: issue a new one
+        auth.set_session_cookie(res, request, auth.user_subject(user['userId'], stored), settings.secret_key)
         return res
 
     @app.post('/api/auth/logout')
@@ -148,6 +195,9 @@ def create_app(settings: Settings | None = None, backend: Backend | None = None)
                 'appUrl': settings.public_base_url,
                 'authMode': core.get_auth_mode(db, settings.default_auth_mode),
                 'googleClientId': settings.google_client_id,
+                'passwordLogin': reports.has_password_users(db),
+                # first run: nobody owns the system yet -> the UI asks to create the SuperAdmin
+                'needsSetup': user['role'] == ROLES.ADMIN and not reports.has_superadmin(db),
                 'user': user,
                 'permissions': core.get_permissions(user['role']),
                 **build_state(user, period),

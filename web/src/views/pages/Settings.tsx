@@ -21,7 +21,7 @@ const AUTH_MODES = [
   { value: 'PUBLIC_ADMIN', label: 'ทุกคนที่มีลิงก์ — ใช้งานได้ทุกฟังก์ชัน (ค่าเริ่มต้น)' },
   { value: 'PUBLIC_STOREKEEPER', label: 'ทุกคนที่มีลิงก์ — สิทธิ์เจ้าหน้าที่คลัง (Storekeeper)' },
   { value: 'OPEN_USER', label: 'ทุกคนที่มีลิงก์ — ยืม-คืนและเบิกวัสดุเท่านั้น (User)' },
-  { value: 'STRICT', label: 'เฉพาะอีเมลที่ลงทะเบียนไว้เท่านั้น (Strict)' }
+  { value: 'STRICT', label: 'เฉพาะผู้ที่เข้าสู่ระบบด้วยบัญชีที่ลงทะเบียนไว้เท่านั้น (Strict)' }
 ]
 
 // One "add" form + its list, used for categories, locations and units
@@ -73,7 +73,8 @@ const Settings = () => {
   const [cat, setCat] = useState({ name: '', legacyAliases: '' })
   const [loc, setLoc] = useState({ name: '', description: '' })
   const [unit, setUnit] = useState({ name: '', decimals: '0' })
-  const [newUser, setNewUser] = useState({ email: '', displayName: '', role: 'User' })
+  const emptyUser = { username: '', password: '', email: '', displayName: '', role: 'User' }
+  const [newUser, setNewUser] = useState(emptyUser)
   const [users, setUsers] = useState<any[]>([])
   const [usersLoading, setUsersLoading] = useState(false)
   const [modeDraft, setModeDraft] = useState(hub.authMode)
@@ -105,11 +106,52 @@ const Settings = () => {
     notify(done)
   }
 
+  const toggleActive = async (u: any) => {
+    try {
+      setUsers(
+        await Api.post('api/users', {
+          userId: u.userId,
+          username: u.username,
+          email: u.email,
+          displayName: u.displayName,
+          role: u.role,
+          isActive: !u.isActive
+        })
+      )
+      notify(u.isActive ? 'ปิดใช้งานบัญชีแล้ว' : 'เปิดใช้งานบัญชีแล้ว')
+    } catch (err: any) {
+      notify(err.message, 'error')
+    }
+  }
+
+  const resetPassword = async (u: any) => {
+    const password = window.prompt(`ตั้งรหัสผ่านใหม่ให้ "${u.username || u.email}" (8 ตัวอักษรขึ้นไป)`)
+
+    if (!password) return
+
+    try {
+      setUsers(
+        await Api.post('api/users', {
+          userId: u.userId,
+          username: u.username || u.email.split('@')[0],
+          email: u.email,
+          displayName: u.displayName,
+          role: u.role,
+          isActive: u.isActive,
+          password
+        })
+      )
+      notify('ตั้งรหัสผ่านใหม่สำเร็จ')
+    } catch (err: any) {
+      notify(err.message, 'error')
+    }
+  }
+
   const saveAuthMode = async () => {
     if (modeDraft === 'STRICT') {
       const cfm = await hub.ask(
         'ยืนยันเปลี่ยนเป็นโหมด STRICT',
-        'โหมด STRICT อนุญาตเฉพาะผู้ที่เข้าสู่ระบบด้วยอีเมลที่ลงทะเบียนไว้เท่านั้น ผู้ที่เปิดลิงก์โดยไม่เข้าสู่ระบบจะใช้งานไม่ได้',
+        'โหมด STRICT อนุญาตเฉพาะผู้ที่เข้าสู่ระบบด้วยบัญชีที่ลงทะเบียนไว้เท่านั้น ผู้ที่เปิดลิงก์โดยไม่เข้าสู่ระบบจะใช้งานไม่ได้',
         { okText: 'ยืนยันเปลี่ยนโหมด' }
       )
 
@@ -276,14 +318,41 @@ const Settings = () => {
                     onSubmit={e => {
                       e.preventDefault()
                       userForm.run(async () => {
-                        setUsers(await Api.post('api/users', { ...newUser, email: newUser.email.trim(), isActive: true }))
-                        setNewUser({ email: '', displayName: '', role: 'User' })
+                        setUsers(
+                          await Api.post('api/users', {
+                            ...newUser,
+                            username: newUser.username.trim().toLowerCase(),
+                            email: newUser.email.trim(),
+                            displayName: newUser.displayName.trim(),
+                            isActive: true
+                          })
+                        )
+                        setNewUser(emptyUser)
                         notify('บันทึกสิทธิ์ผู้ใช้งานสำเร็จ')
                       })
                     }}
                   >
-                    <Text label='อีเมล Google' type='email' required value={newUser.email} onChange={v => setNewUser({ ...newUser, email: v })} />
-                    <Text label='ชื่อที่แสดง' value={newUser.displayName} onChange={v => setNewUser({ ...newUser, displayName: v })} />
+                    <Text
+                      label='ชื่อผู้ใช้ (ใช้เข้าสู่ระบบ)'
+                      required
+                      autoComplete='off'
+                      placeholder='a-z 0-9 . _ - (3-32 ตัว)'
+                      maxLength={32}
+                      value={newUser.username}
+                      onChange={v => setNewUser({ ...newUser, username: v })}
+                    />
+                    <Text
+                      label='รหัสผ่าน'
+                      type='password'
+                      required
+                      autoComplete='new-password'
+                      placeholder='อย่างน้อย 8 ตัวอักษร'
+                      maxLength={128}
+                      value={newUser.password}
+                      onChange={v => setNewUser({ ...newUser, password: v })}
+                    />
+                    <Text label='ชื่อที่แสดง' maxLength={100} value={newUser.displayName} onChange={v => setNewUser({ ...newUser, displayName: v })} />
+                    <Text label='อีเมล (ไม่บังคับ)' type='email' value={newUser.email} onChange={v => setNewUser({ ...newUser, email: v })} />
                     <Select
                       label='บทบาท'
                       value={newUser.role}
@@ -291,7 +360,8 @@ const Settings = () => {
                       options={[
                         { value: 'User', label: 'User (ผู้ใช้งานทั่วไป)' },
                         { value: 'Storekeeper', label: 'Storekeeper (เจ้าหน้าที่คลัง)' },
-                        { value: 'Admin', label: 'Admin (ผู้ดูแลระบบ)' }
+                        { value: 'Admin', label: 'Admin (ผู้ดูแลระบบ)' },
+                        { value: 'SuperAdmin', label: 'SuperAdmin (จัดการผู้ใช้และการตั้งค่าได้)' }
                       ]}
                     />
                     <div>
@@ -313,16 +383,31 @@ const Settings = () => {
                 rowKey={u => u.userId}
                 loading={usersLoading}
                 pageSize={5}
-                searchText={u => `${u.email} ${u.displayName} ${u.role}`}
+                searchText={u => `${u.username} ${u.email} ${u.displayName} ${u.role}`}
                 searchPlaceholder='ค้นหาผู้ใช้...'
                 emptyIcon='tabler-users'
                 emptyTitle='ยังไม่มีผู้ใช้ที่ลงทะเบียน'
                 columns={[
                   { key: 'id', label: 'รหัส', render: u => u.userId },
-                  { key: 'e', label: 'อีเมล', render: u => <span className='text-textPrimary'>{u.email}</span> },
+                  { key: 'u', label: 'ชื่อผู้ใช้', render: u => <span className='text-textPrimary'>{u.username || '–'}</span> },
+                  { key: 'e', label: 'อีเมล', render: u => u.email || '–' },
                   { key: 'n', label: 'ชื่อ', render: u => u.displayName || '–' },
                   { key: 'r', label: 'บทบาท', render: u => <StatusChip label={u.role} color='info' /> },
-                  { key: 's', label: 'สถานะ', render: u => <StatusChip label={u.isActive ? 'ใช้งาน' : 'ปิดใช้งาน'} color={u.isActive ? 'success' : 'secondary'} /> }
+                  { key: 's', label: 'สถานะ', render: u => <StatusChip label={u.isActive ? 'ใช้งาน' : 'ปิดใช้งาน'} color={u.isActive ? 'success' : 'secondary'} /> },
+                  {
+                    key: 'a',
+                    label: 'จัดการ',
+                    render: u => (
+                      <div className='flex gap-2'>
+                        <Button size='small' variant='tonal' onClick={() => resetPassword(u)}>
+                          ตั้งรหัสผ่าน
+                        </Button>
+                        <Button size='small' variant='tonal' color={u.isActive ? 'error' : 'success'} onClick={() => toggleActive(u)}>
+                          {u.isActive ? 'ปิดใช้งาน' : 'เปิดใช้งาน'}
+                        </Button>
+                      </div>
+                    )
+                  }
                 ]}
               />
             </div>

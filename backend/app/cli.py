@@ -3,6 +3,9 @@
     uv run python -m app.cli digest            # print the overdue / low-stock digest
     uv run python -m app.cli digest --send     # e-mail it to Admin + Storekeeper users (needs SMTP_* settings)
 
+    uv run python -m app.cli create-superadmin <username>   # create a SuperAdmin / reset its password
+                                                            # (restart the server afterwards)
+
 Schedule `digest --send` with cron / systemd-timer to replace the Apps Script time-driven trigger.
 Enable it by setting the Config sheet row ENABLE_EMAIL_ALERTS = true.
 """
@@ -60,6 +63,48 @@ def run_digest(send: bool) -> int:
     return 0
 
 
+def create_superadmin(username: str, password: str | None) -> int:
+    """Recovery path when nobody can sign in: writes straight to the store, so the running
+    server (which keeps its own cache) must be restarted afterwards."""
+    import getpass
+
+    from . import auth
+    from .constants import ROLES
+    from .utils import key_, next_id
+    settings = Settings.from_env()
+    username = key_(username).lower()
+    if not auth.USERNAME_RE.match(username):
+        print('username: 3-32 characters from a-z 0-9 . _ -')
+        return 1
+    if password is None:
+        password = getpass.getpass('New password: ')
+        if getpass.getpass('Repeat password: ') != password:
+            print('passwords do not match')
+            return 1
+    try:
+        stored = auth.hash_password(auth.check_password_rules(password))
+    except Exception as exc:
+        print(getattr(exc, 'message', exc))
+        return 1
+    db = Database(build_backend(settings), journal_path=None, start_flusher=False, sync_writes=True)
+    db.start()
+    with db.session():
+        rows = db.users.rows
+        idx = next((i for i, r in enumerate(rows) if key_(r[0]) and key_(r[5]).lower() == username), -1)
+        if idx >= 0:
+            db.users.write(idx + 2, 4, [[ROLES.SUPERADMIN, True, username, stored]])
+            action = 'password reset, role set to SuperAdmin'
+        else:
+            new_id = next_id({key_(r[0]) for r in rows}, 'USR', 3)
+            db.users.append([new_id, '', username, ROLES.SUPERADMIN, True, username, stored])
+            action = f'created as {new_id}'
+    if not db.flush_once():
+        print('could not write to the data store: ' + (db.sync_status().get('lastError') or 'unknown error'))
+        return 1
+    print(f'SuperAdmin "{username}": {action}. Restart the server so it picks up the change.')
+    return 0
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog='python -m app.cli')
     sub = parser.add_subparsers(dest='command', required=True)
@@ -75,7 +120,12 @@ def main(argv=None) -> int:
     store = sub.add_parser('import-store', help='copy all data from Google Sheets / the local JSON store into SQL')
     store.add_argument('source', choices=['google', 'local'])
     store.add_argument('--force', action='store_true')
+    sa = sub.add_parser('create-superadmin', help='create a SuperAdmin account or reset its password')
+    sa.add_argument('username')
+    sa.add_argument('--password', help='omit to be asked for it (recommended)')
     args = parser.parse_args(argv)
+    if args.command == 'create-superadmin':
+        return create_superadmin(args.username, args.password)
     if args.command == 'digest':
         return run_digest(args.send)
     from . import importer

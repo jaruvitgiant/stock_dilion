@@ -179,10 +179,28 @@ class MasterDataIn(Body):
 
 class UserIn(Body):
     userId: Optional[str] = None
-    email: str
+    email: Optional[str] = None
+    username: Optional[str] = None
+    password: Optional[str] = None
     displayName: Optional[str] = None
     role: str
     isActive: Optional[bool] = None
+
+
+class LoginIn(Body):
+    username: str
+    password: str
+
+
+class SetupIn(Body):
+    username: str
+    password: str
+    displayName: Optional[str] = None
+
+
+class PasswordChangeIn(Body):
+    currentPassword: str
+    newPassword: str
 
 
 class AuthModeIn(Body):

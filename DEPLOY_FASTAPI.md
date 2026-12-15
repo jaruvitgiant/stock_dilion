@@ -115,6 +115,52 @@ sudo ufw allow 80/tcp
 sudo ufw allow 443/tcp
 ```
 
+### 2.1 ถ้า mini PC เป็น Windows 10/11 (Docker Desktop)
+
+ใช้ไฟล์ชุดเดียวกันได้ ต่างจาก Linux ดังนี้
+
+1. ติดตั้ง **Docker Desktop** (ใช้ WSL 2 — Windows Home ใช้ได้) แล้วเปิด
+   Settings > General > **Start Docker Desktop when you sign in to your computer**
+   Docker Desktop เริ่มทำงานหลัง "ล็อกอิน Windows" เท่านั้น จึงควรตั้งให้เครื่องล็อกอินอัตโนมัติ
+   และปิด Sleep/Hibernate (Settings > System > Power)
+2. คัดลอกโปรเจกต์ไปไว้ เช่น `C:\equipment-hub` (ไม่ต้องคัดลอก `web\node_modules`, `backend\.venv`,
+   `tmp-guidance-teacher-system`)
+3. สร้าง `.env` จาก `.env.example` แล้วตั้งค่าอย่างน้อย
+
+   ```ini
+   LAN_IP=192.168.1.87
+   MDNS_NAME=desktop-ed15817                # ชื่อเครื่อง Windows ตัวพิมพ์เล็ก (ดูด้วยคำสั่ง hostname)
+   PUBLIC_BASE_URL=http://192.168.1.87/     # ลิงก์ที่พิมพ์ลง QR Code
+   DATA_VOLUME=hub_data                     # เก็บฐานข้อมูลใน Docker volume (ดูหมายเหตุด้านล่าง)
+   ```
+
+4. เปิดพอร์ตใน Windows Firewall (PowerShell แบบ Run as Administrator) และตั้งเครือข่ายเป็น **Private**
+
+   ```powershell
+   New-NetFirewallRule -DisplayName "Dilion IT" -Direction Inbound -Protocol TCP -LocalPort 80,443 -Action Allow
+   ```
+
+5. นำข้อมูลเดิมใน `backend\data` เข้า volume (ทำครั้งเดียว ก่อนเปิดระบบครั้งแรก) แล้วเปิดระบบ
+
+   ```powershell
+   cd C:\equipment-hub
+   docker compose build
+   docker compose run --rm --no-deps -u 0 -v "${PWD}/backend/data:/src:ro" app sh -c "cp -a /src/. /app/backend/data/ && chown -R 1000:1000 /app/backend/data"
+   docker compose up -d
+   ```
+
+**ทำไมต้อง `DATA_VOLUME=hub_data`** — โฟลเดอร์บนไดรฟ์ Windows ที่ผูกเข้าคอนเทนเนอร์ไม่รองรับการล็อกไฟล์
+แบบที่ SQLite (โหมด WAL) ต้องใช้ได้ครบถ้วน อาจเกิด `database is locked` หรือไฟล์ฐานข้อมูลเสียหาย
+Docker volume อยู่ในระบบไฟล์ของ Linux จึงไม่มีปัญหานี้ สำรองข้อมูลออกมาที่ Windows ด้วย
+
+```powershell
+docker compose cp app:/app/backend/data ./backup-data
+```
+
+**ชื่อแทน IP บน Windows** — โปรไฟล์ `mdns` และ `dns` ใช้กับ Docker Desktop ไม่ได้ (คอนเทนเนอร์ไม่ได้อยู่บนวง LAN โดยตรง)
+ให้ใช้ชื่อเครื่อง Windows แทน: `http://desktop-ed15817.local/` (Windows ประกาศชื่อนี้เองอยู่แล้ว)
+การตั้ง `MDNS_NAME` เป็นชื่อเครื่องทำให้ `https://desktop-ed15817.local/` ได้ใบรับรองที่ตรงชื่อด้วย
+
 ---
 
 ## 3. รันด้วย Docker
@@ -275,17 +321,29 @@ docker compose cp web:/data/caddy/pki/authorities/local/root.crt ./equipment-hub
 
 ## 6. สิทธิ์การเข้าใช้งาน
 
-ค่าเริ่มต้นคือ `PUBLIC_ADMIN` หมายความว่า **ทุกคนในวง LAN ที่เปิดหน้าเว็บได้มีสิทธิ์ Admin**
+**ครั้งแรกที่เปิดหน้าเว็บ** ระบบจะให้สร้างบัญชี **SuperAdmin** (ชื่อผู้ใช้ + รหัสผ่าน)
+หลังจากนั้นทุกคนต้องเข้าสู่ระบบก่อนใช้งาน (โหมด `STRICT`)
 
-- ลดสิทธิ์ผู้ใช้ทั่วไป: สร้างไฟล์ `backend/.env` ใส่ `DEFAULT_AUTH_MODE=OPEN_USER`
-  (ยืม คืน เบิกได้ แต่แก้ข้อมูลหลักและปรับยอดไม่ได้) แล้ว `docker compose up -d`
-  หรือเปลี่ยนจากหน้า **ตั้งค่า > การเข้าถึงผ่านลิงก์**
-- การเข้าสู่ระบบรายบุคคลด้วย Google (`GOOGLE_CLIENT_ID`) ต้องใช้โดเมนจริงที่มี HTTPS
-  จึงใช้กับชื่อโดเมนในวง LAN อย่าง `.lan` ไม่ได้
+- SuperAdmin ทำได้ทุกอย่าง และเป็นบทบาทเดียวที่สร้างผู้ใช้ กำหนดบทบาท ตั้งรหัสผ่านใหม่
+  ปิดบัญชี และเปลี่ยนโหมดการเข้าถึงได้ ที่หน้า **ตั้งค่า > เพิ่มผู้ใช้ / กำหนดบทบาท**
+- บทบาท: `User` (ยืม คืน เบิก) · `Storekeeper` (จัดการอุปกรณ์ รับของเข้า) ·
+  `Admin` (ปรับยอด อนุมัติ ตัดจำหน่าย สำรองข้อมูล) · `SuperAdmin`
+- ผู้ใช้เปลี่ยนรหัสผ่านของตนเองได้จากเมนูบัญชีมุมขวาบน
+- ใส่รหัสผ่านผิด 5 ครั้งติดกัน ต้องรอ 5 นาที
+- ถ้าต้องการให้คนที่ไม่เข้าสู่ระบบยังยืม-คืนได้ ให้ SuperAdmin เปลี่ยนโหมดที่
+  **ตั้งค่า > การเข้าถึงผ่านลิงก์** เป็น `OPEN_USER`
 
-เมื่อใช้ `OPEN_USER` จะไม่มีใครเป็น Admin ผ่านหน้าเว็บ ถ้าต้องทำงานของ Admin
-ให้เปลี่ยนกลับเป็น `PUBLIC_ADMIN` ชั่วคราว (แก้ `DEFAULT_AUTH_MODE` ใน `backend/.env`
-หรือแก้แถว `AUTH_MODE` ในตาราง `config` ถ้าเคยตั้งจากหน้าเว็บ) แล้วรีสตาร์ต
+**ลืมรหัสผ่าน SuperAdmin / ไม่มีใครเข้าระบบได้**
+
+```bash
+docker compose exec app .venv/bin/python -m app.cli create-superadmin <ชื่อผู้ใช้>
+docker compose restart app
+```
+
+คำสั่งนี้สร้างบัญชีใหม่ หรือตั้งรหัสผ่านใหม่ให้บัญชีเดิมและยกเป็น SuperAdmin
+
+การเข้าสู่ระบบด้วย Google (`GOOGLE_CLIENT_ID`) ยังใช้ร่วมกันได้ แต่ต้องใช้โดเมนจริงที่มี HTTPS
+จึงใช้กับชื่อโดเมนในวง LAN อย่าง `.lan` ไม่ได้
 
 ---
 

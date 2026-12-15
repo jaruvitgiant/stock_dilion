@@ -5,6 +5,7 @@ import json
 import re
 
 from ..constants import (AUTH_MODES, BUCKET_LABELS, BUCKETS, CONDITIONS, ROLES, TRACKING, TX, TX_STATE)
+from ..auth import USERNAME_RE, check_password_rules, hash_password, verify_password
 from ..errors import AppError
 from ..utils import (bool_, epoch_ms, format_date, from_scaled, key_, next_id, nz, parse_date, round_money,
                      safe_text, to_scaled)
@@ -126,57 +127,152 @@ def save_master_data(db, user, payload: dict | None) -> dict:
 # Users & access mode
 # ----------------------------------------------------------------------------
 def list_users(db, user) -> list[dict]:
-    require_role(user, (ROLES.ADMIN,), 'ดูรายชื่อผู้ใช้งาน')
+    require_role(user, (ROLES.SUPERADMIN,), 'ดูรายชื่อผู้ใช้งาน')
     return _users(db)
 
 
 def _users(db) -> list[dict]:
+    # the password hash (column 7) never leaves the server
     return [{'userId': key_(r[0]), 'email': key_(r[1]), 'displayName': key_(r[2]), 'role': key_(r[3]),
-             'isActive': bool_(r[4], True)} for r in db.users.rows if key_(r[0])]
+             'isActive': bool_(r[4], True), 'username': key_(r[5]), 'hasPassword': bool(key_(r[6]))}
+            for r in db.users.rows if key_(r[0])]
+
+
+def has_superadmin(db) -> bool:
+    return any(key_(r[0]) and key_(r[3]) == ROLES.SUPERADMIN and bool_(r[4], True) for r in db.users.rows)
+
+
+def has_password_users(db) -> bool:
+    return any(key_(r[0]) and key_(r[6]) and bool_(r[4], True) for r in db.users.rows)
+
+
+def _clean_username(value) -> str:
+    username = key_(value).lower()
+    if username and not USERNAME_RE.match(username):
+        raise AppError('ชื่อผู้ใช้ต้องยาว 3-32 ตัว ใช้ได้เฉพาะ a-z 0-9 จุด ขีดกลาง และขีดล่าง')
+    return username
 
 
 def save_user(db, user, payload: dict | None) -> list[dict]:
-    require_role(user, (ROLES.ADMIN,), 'จัดการสิทธิ์ผู้ใช้งาน')
+    """Create or edit an account (SuperAdmin only). A user signs in with username + password,
+    with a verified e-mail (Google / SSO), or both. `password` is optional on edit: leaving
+    it out keeps the current one."""
+    require_role(user, (ROLES.SUPERADMIN,), 'จัดการสิทธิ์ผู้ใช้งาน')
     p = payload or {}
     email = key_(p.get('email')).lower()
-    if not email or not _EMAIL_RE.match(email):
+    if email and not _EMAIL_RE.match(email):
         raise AppError('รูปแบบอีเมลไม่ถูกต้อง')
-    display = key_(p.get('displayName')) or email.split('@')[0]
+    username = _clean_username(p.get('username'))
+    if not email and not username:
+        raise AppError('กรุณากรอกชื่อผู้ใช้ (หรืออีเมล) ของบัญชี')
+    display = key_(p.get('displayName')) or username or email.split('@')[0]
     role = key_(p.get('role'))
     if role not in ROLES.ALL:
         raise AppError('บทบาทผู้ใช้ไม่ถูกต้อง')
     is_active = bool_(p['isActive'], True) if p.get('isActive') is not None else True
+    password = p.get('password') or ''
+    new_hash = hash_password(check_password_rules(password)) if password else ''
 
     rows = db.users.rows
-    if p.get('userId'):
-        idx = next((i for i, r in enumerate(rows) if key_(r[0]) == key_(p['userId'])), -1)
-        if idx < 0:
-            raise AppError('ไม่พบผู้ใช้งาน', 404)
-        before = {'email': key_(rows[idx][1]), 'role': key_(rows[idx][3])}
-        db.users.write(idx + 2, 2, [[safe_text(email), safe_text(display), role, is_active]])
-        append_audit(db, user, 'UPDATE_USER', key_(p['userId']), before,
-                     {'email': email, 'role': role, 'isActive': is_active}, 'แก้ไขสิทธิ์ผู้ใช้')
-    else:
-        if any(key_(r[1]).lower() == email for r in rows):
+    user_id = key_(p.get('userId'))
+    idx = next((i for i, r in enumerate(rows) if key_(r[0]) == user_id), -1) if user_id else -1
+    if user_id and idx < 0:
+        raise AppError('ไม่พบผู้ใช้งาน', 404)
+    for i, r in enumerate(rows):
+        if i == idx or not key_(r[0]):
+            continue
+        if email and key_(r[1]).lower() == email:
             raise AppError('อีเมลนี้มีในระบบแล้ว')
+        if username and key_(r[5]).lower() == username:
+            raise AppError('ชื่อผู้ใช้นี้มีในระบบแล้ว')
+
+    if idx >= 0:
+        row = rows[idx]
+        stored = new_hash or key_(row[6])
+        if username and not stored:
+            raise AppError('กรุณาตั้งรหัสผ่านให้บัญชีที่เข้าสู่ระบบด้วยชื่อผู้ใช้')
+        was_super = key_(row[3]) == ROLES.SUPERADMIN and bool_(row[4], True)
+        if was_super and (role != ROLES.SUPERADMIN or not is_active):
+            others = any(i != idx and key_(r[0]) and key_(r[3]) == ROLES.SUPERADMIN and bool_(r[4], True)
+                         for i, r in enumerate(rows))
+            if not others:
+                raise AppError('ต้องมี SuperAdmin ที่ใช้งานได้อย่างน้อย 1 บัญชี จึงลดสิทธิ์หรือปิดบัญชีนี้ไม่ได้')
+        before = {'email': key_(row[1]), 'username': key_(row[5]), 'role': key_(row[3]),
+                  'isActive': bool_(row[4], True)}
+        db.users.write(idx + 2, 2, [[safe_text(email), safe_text(display), role, is_active, username, stored]])
+        append_audit(db, user, 'UPDATE_USER', user_id, before,
+                     {'email': email, 'username': username, 'role': role, 'isActive': is_active,
+                      'passwordChanged': bool(new_hash)}, 'แก้ไขสิทธิ์ผู้ใช้')
+    else:
+        if username and not new_hash:
+            raise AppError('กรุณาตั้งรหัสผ่านให้บัญชีที่เข้าสู่ระบบด้วยชื่อผู้ใช้')
         new_id = next_id({key_(r[0]) for r in rows}, 'USR', 3)
-        db.users.append([new_id, safe_text(email), safe_text(display), role, is_active])
-        append_audit(db, user, 'ADD_USER', new_id, None, {'email': email, 'role': role}, 'เพิ่มผู้ใช้')
+        db.users.append([new_id, safe_text(email), safe_text(display), role, is_active, username, new_hash])
+        append_audit(db, user, 'ADD_USER', new_id, None, {'email': email, 'username': username, 'role': role},
+                     'เพิ่มผู้ใช้')
     return _users(db)
 
 
+def find_login_row(db, username) -> list | None:
+    """Active account for a login name (username, or the e-mail of an account with a password)."""
+    name = key_(username).lower()
+    if not name:
+        return None
+    return next((r for r in db.users.rows if key_(r[0]) and bool_(r[4], True) and key_(r[6])
+                 and name in (key_(r[5]).lower(), key_(r[1]).lower())), None)
+
+
+def create_first_superadmin(db, user, payload: dict | None, default_mode: str = 'PUBLIC_ADMIN') -> dict:
+    """First-run setup: while no SuperAdmin exists, a caller who is Admin under the current
+    access mode creates the first one. Signing in becomes mandatory (STRICT) from then on."""
+    if has_superadmin(db):
+        raise AppError('ระบบมีบัญชี SuperAdmin แล้ว กรุณาเข้าสู่ระบบ', 409)
+    require_role(user, (ROLES.ADMIN,), 'สร้างบัญชี SuperAdmin')
+    p = payload or {}
+    username = _clean_username(p.get('username'))
+    if not username:
+        raise AppError('กรุณากรอกชื่อผู้ใช้')
+    rows = db.users.rows
+    if any(key_(r[0]) and key_(r[5]).lower() == username for r in rows):
+        raise AppError('ชื่อผู้ใช้นี้มีในระบบแล้ว')
+    stored = hash_password(check_password_rules(p.get('password')))
+    new_id = next_id({key_(r[0]) for r in rows}, 'USR', 3)
+    db.users.append([new_id, '', safe_text(key_(p.get('displayName')) or username), ROLES.SUPERADMIN, True,
+                     username, stored])
+    prev = get_auth_mode(db, default_mode)
+    db.set_prop('AUTH_MODE', 'STRICT')
+    append_audit(db, user, 'SETUP_SUPERADMIN', new_id, {'authMode': prev},
+                 {'username': username, 'role': ROLES.SUPERADMIN, 'authMode': 'STRICT'},
+                 'สร้างบัญชี SuperAdmin แรกและเปิดบังคับเข้าสู่ระบบ')
+    return {'userId': new_id, 'passwordHash': stored}
+
+
+def change_own_password(db, user, current, new) -> str:
+    """Returns the new password hash (the caller re-issues the session cookie from it)."""
+    idx = next((i for i, r in enumerate(db.users.rows)
+                if key_(r[0]) and key_(r[0]) == (user or {}).get('userId') and key_(r[6])), -1)
+    if idx < 0 or user.get('isLinkUser'):
+        raise AppError('บัญชีนี้ไม่ได้เข้าสู่ระบบด้วยรหัสผ่าน')
+    if not verify_password(current or '', key_(db.users.rows[idx][6])):
+        raise AppError('รหัสผ่านปัจจุบันไม่ถูกต้อง')
+    stored = hash_password(check_password_rules(new))
+    db.users.write_cell(idx + 2, 7, stored)
+    append_audit(db, user, 'CHANGE_PASSWORD', user['userId'], None, None, 'เปลี่ยนรหัสผ่านของตนเอง')
+    return stored
+
+
 def save_auth_mode(db, user, mode, default_mode: str = 'PUBLIC_ADMIN') -> dict:
-    require_role(user, (ROLES.ADMIN,), 'ตั้งค่าโหมดการเข้าถึงระบบ')
+    require_role(user, (ROLES.SUPERADMIN,), 'ตั้งค่าโหมดการเข้าถึงระบบ')
     next_mode = key_(mode)
     if next_mode not in AUTH_MODES:
         raise AppError('โหมดการเข้าถึงไม่ถูกต้อง')
     if next_mode == 'STRICT':
-        # Guard against locking everybody out: the caller must be a verified, registered Admin
-        registered = any(key_(r[1]).lower() == user.get('email') and bool_(r[4], True)
-                         and key_(r[3]) == ROLES.ADMIN for r in db.users.rows if key_(r[0]))
-        if user.get('isLinkUser') or not user.get('email') or not registered:
-            raise AppError('เปลี่ยนเป็นโหมด STRICT ไม่ได้: ต้องเข้าสู่ระบบด้วยอีเมลที่ยืนยันแล้ว '
-                           'และอีเมลนั้นต้องเป็น Admin ในตาราง Users ก่อน มิฉะนั้นจะไม่มีใครเข้าใช้งานได้')
+        # Guard against locking everybody out: the caller must be a signed-in, registered SuperAdmin
+        registered = any(key_(r[0]) == user.get('userId') and bool_(r[4], True)
+                         and key_(r[3]) == ROLES.SUPERADMIN for r in db.users.rows if key_(r[0]))
+        if user.get('isLinkUser') or not registered:
+            raise AppError('เปลี่ยนเป็นโหมด STRICT ไม่ได้: ต้องเข้าสู่ระบบด้วยบัญชี SuperAdmin '
+                           'ที่อยู่ในตาราง Users ก่อน มิฉะนั้นจะไม่มีใครเข้าใช้งานได้')
     prev = get_auth_mode(db, default_mode)
     db.set_prop('AUTH_MODE', next_mode)
     append_audit(db, user, 'SAVE_AUTH_MODE', 'AUTH_MODE', {'authMode': prev}, {'authMode': next_mode},
@@ -311,7 +407,8 @@ def get_transactions(db, user, filters: dict | None = None) -> list[dict]:
         u_email = (user.get('email') or '').lower()
         u_id = (user.get('userId') or '').lower()
         u_name = (user.get('displayName') or '').lower()
-        out = [t for t in out if t['actorId'].lower() in (u_email, u_id) or t['personName'].lower() == u_name]
+        u_login = (user.get('username') or u_id).lower()
+        out = [t for t in out if t['actorId'].lower() in (u_email, u_id, u_login) or t['personName'].lower() == u_name]
 
     if f.get('type') and f['type'] != 'all':
         out = [t for t in out if t['type'] == f['type']]

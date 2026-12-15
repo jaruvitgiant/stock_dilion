@@ -1,7 +1,7 @@
 'use client'
 
 // React Imports
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 // MUI Imports
 import Alert from '@mui/material/Alert'
@@ -24,6 +24,7 @@ import Navbar from '@components/layout/vertical/Navbar'
 import Footer from '@components/layout/vertical/Footer'
 import Logo from '@components/layout/shared/Logo'
 import DialogHost from '@views/dialogs/DialogHost'
+import { Text } from '@views/dialogs/fields'
 
 // Hook Imports
 import { useHub } from '@/store/HubProvider'
@@ -52,9 +53,29 @@ const Centered = ({ children }: ChildrenType) => (
 
 // Sign-in (STRICT mode, or optional identification)
 const LoginScreen = () => {
-  const { googleClientId, loadError, ready, cancelLogin, bootstrap } = useHub()
+  const { googleClientId, ready, cancelLogin, bootstrap } = useHub()
   const btnRef = useRef<HTMLDivElement>(null)
   const errorRef = useRef<HTMLDivElement>(null)
+  const [username, setUsername] = useState('')
+  const [password, setPassword] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [loginError, setLoginError] = useState('')
+
+  const submitPassword = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setBusy(true)
+    setLoginError('')
+
+    try {
+      await Api.post('api/auth/login', { username: username.trim(), password })
+      setPassword('')
+      await bootstrap()
+    } catch (err: any) {
+      setLoginError(err.message)
+    } finally {
+      setBusy(false)
+    }
+  }
 
   useEffect(() => {
     if (!googleClientId) return
@@ -93,13 +114,41 @@ const LoginScreen = () => {
           <Typography variant='h4' component='h1'>
             เข้าสู่ระบบ Dilion IT
           </Typography>
-          <Typography>{loadError || 'เข้าสู่ระบบด้วยบัญชี Google ที่ผู้ดูแลระบบลงทะเบียนไว้'}</Typography>
-          <div ref={btnRef} className='min-bs-[44px]' />
-          <div ref={errorRef} role='alert' className='text-error' />
-          {!googleClientId && (
-            <Alert severity='warning' className='text-start'>
-              ระบบนี้ยังไม่ได้เปิดใช้การเข้าสู่ระบบด้วย Google กรุณาติดต่อผู้ดูแลระบบ
-            </Alert>
+          <Typography>กรอกชื่อผู้ใช้และรหัสผ่านที่ได้รับจากผู้ดูแลระบบ</Typography>
+          <form className='flex flex-col gap-4 is-full text-start' onSubmit={submitPassword}>
+            <Text
+              label='ชื่อผู้ใช้'
+              required
+              autoFocus
+              autoComplete='username'
+              maxLength={32}
+              value={username}
+              onChange={setUsername}
+            />
+            <Text
+              label='รหัสผ่าน'
+              type='password'
+              required
+              autoComplete='current-password'
+              maxLength={128}
+              value={password}
+              onChange={setPassword}
+            />
+            {loginError && (
+              <Alert severity='error' role='alert'>
+                {loginError}
+              </Alert>
+            )}
+            <Button type='submit' variant='contained' disabled={busy} startIcon={busy ? <CircularProgress size={18} color='inherit' /> : <i className='tabler-login' />}>
+              เข้าสู่ระบบ
+            </Button>
+          </form>
+          {googleClientId && (
+            <>
+              <Typography variant='body2'>หรือ</Typography>
+              <div ref={btnRef} className='min-bs-[44px]' />
+              <div ref={errorRef} role='alert' className='text-error' />
+            </>
           )}
           {ready && (
             <Button variant='tonal' color='secondary' onClick={cancelLogin}>

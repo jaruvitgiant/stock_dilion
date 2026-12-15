@@ -91,11 +91,13 @@ Apps Script got the Google account for free; a normal web server does not.
 
 | Setup | Result |
 |---|---|
-| nothing configured | everyone is an anonymous "link user"; role comes from the access mode (default `PUBLIC_ADMIN`, i.e. anyone who can reach the URL is Admin — same as the old default) |
+| nothing configured | first visit asks to create the **SuperAdmin** account (username + password); from then on the access mode is `STRICT` and everyone signs in with an account the SuperAdmin created in Settings. Until that account exists, everyone is an anonymous "link user" whose role comes from the access mode (default `PUBLIC_ADMIN`) |
 | `GOOGLE_CLIENT_ID` | "Sign in with Google"; the verified e-mail is matched against the `Users` sheet |
 | `TRUSTED_EMAIL_HEADER` | trust the e-mail header set by an SSO proxy (only if the app is reachable *only* through that proxy) |
 
-`STRICT` mode can only be switched on by a signed-in Admin listed in `Users`, so it cannot lock everyone out.
+Roles: `User` < `Storekeeper` < `Admin` < `SuperAdmin`. Only a SuperAdmin manages accounts and the access mode. Passwords are stored as scrypt hashes; the session-signing key is kept in `data/secret.key` unless `SECRET_KEY` is set. Locked out? `uv run python -m app.cli create-superadmin <username>`, then restart the server.
+
+`STRICT` mode can only be switched on by a signed-in SuperAdmin listed in `Users`, so it cannot lock everyone out.
 
 ## API
 

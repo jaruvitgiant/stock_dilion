@@ -12,6 +12,7 @@ import uuid
 from ..constants import (ACTIVE, AUTH_MODES, AVAILABLE, BORROWED, BUCKETS, DEFAULT_CATEGORIES,
                          DEFAULT_LOCATIONS, DEFAULT_UNITS, ROLES, SCHEMA_VERSION, SHEETS, TRACKING, TX,
                          TX_STATE)
+from ..auth import UID_PREFIX, password_fingerprint
 from ..errors import AppError, AuthRequired, PermissionDenied
 from ..utils import (bool_, from_scaled, key_, next_id, nz, num, parse_date, parse_price, safe_text,
                      to_scaled)
@@ -55,8 +56,9 @@ def get_auth_mode(db, default: str = 'PUBLIC_ADMIN') -> str:
 
 def get_current_user(db, active_email: str = '', owner_email: str = '',
                      default_auth_mode: str = 'PUBLIC_ADMIN') -> dict:
-    """`active_email` is the verified identity of the caller (Google sign-in session or a
-    trusted SSO header); `owner_email` plays the role of Session.getEffectiveUser()."""
+    """`active_email` is the verified identity of the caller (Google sign-in session, a
+    trusted SSO header, or "uid:<UserID>:<password fingerprint>" from a password login);
+    `owner_email` plays the role of Session.getEffectiveUser()."""
     auth_mode = get_auth_mode(db, default_auth_mode)
     active_email = key_(active_email).lower()
     effective_email = key_(owner_email).lower()
@@ -68,11 +70,22 @@ def get_current_user(db, active_email: str = '', owner_email: str = '',
         return {
             'userId': key_(r[0]),
             'email': key_(r[1]).lower(),
-            'displayName': key_(r[2]) or fallback_email,
+            'username': key_(r[5]),
+            'displayName': key_(r[2]) or key_(r[5]) or fallback_email,
             'role': key_(r[3]) or fallback_role,
             'isActive': True,
             'isLinkUser': False,
         }
+
+    # 0. Password login: the session names a user id + the fingerprint of the password it was
+    #    created with. A deactivated account or a changed password makes the session anonymous.
+    if active_email.startswith(UID_PREFIX):
+        uid, _, fingerprint = active_email[len(UID_PREFIX):].partition(':')
+        match = next((r for r in active_users if key_(r[0]).lower() == uid and key_(r[6])
+                      and password_fingerprint(key_(r[6])) == fingerprint), None)
+        if match:
+            return from_row(match, key_(match[1]).lower(), ROLES.USER)
+        active_email = ''
 
     # 1. Verified e-mail that matches an active Users row -> their configured role
     if active_email:
@@ -81,8 +94,9 @@ def get_current_user(db, active_email: str = '', owner_email: str = '',
             return from_row(match, active_email, ROLES.USER)
         # Bootstrap: no users registered yet and the caller is the owner
         if not active_users and effective_email and active_email == effective_email:
-            return {'userId': 'USR001', 'email': active_email, 'displayName': active_email.split('@')[0],
-                    'role': ROLES.ADMIN, 'isActive': True, 'isLinkUser': False}
+            return {'userId': 'USR001', 'email': active_email, 'username': '',
+                    'displayName': active_email.split('@')[0],
+                    'role': ROLES.SUPERADMIN, 'isActive': True, 'isLinkUser': False}
 
     # 2. Anyone-with-the-link modes
     if auth_mode in ('PUBLIC_ADMIN', 'PUBLIC_STOREKEEPER', 'OPEN_USER'):
@@ -91,6 +105,7 @@ def get_current_user(db, active_email: str = '', owner_email: str = '',
         return {
             'userId': active_email or 'LINK_USER',
             'email': active_email or '',
+            'username': '',
             'displayName': active_email.split('@')[0] if active_email else 'ผู้ใช้งานผ่านลิงก์',
             'role': link_role,
             'isActive': True,
@@ -101,16 +116,18 @@ def get_current_user(db, active_email: str = '', owner_email: str = '',
     if auth_mode == 'EFFECTIVE_OWNER' and effective_email:
         owner = next((r for r in active_users if key_(r[1]).lower() == effective_email), None)
         if owner:
-            return from_row(owner, effective_email, ROLES.ADMIN)
-        return {'userId': 'OWNER', 'email': effective_email, 'displayName': effective_email.split('@')[0],
-                'role': ROLES.ADMIN, 'isActive': True, 'isLinkUser': False}
+            return from_row(owner, effective_email, ROLES.SUPERADMIN)
+        return {'userId': 'OWNER', 'email': effective_email, 'username': '',
+                'displayName': effective_email.split('@')[0],
+                'role': ROLES.SUPERADMIN, 'isActive': True, 'isLinkUser': False}
 
     # 4. STRICT: reject unauthenticated / unregistered users
     raise AuthRequired('ไม่สามารถยืนยันตัวตนหรือไม่มีสิทธิ์เข้าใช้งานระบบ กรุณาติดต่อผู้ดูแลระบบ')
 
 
 def get_permissions(role: str) -> dict:
-    is_admin = role == ROLES.ADMIN
+    is_super = role == ROLES.SUPERADMIN
+    is_admin = is_super or role == ROLES.ADMIN
     is_staff = is_admin or role == ROLES.STOREKEEPER
     return {
         'role': role,
@@ -129,19 +146,22 @@ def get_permissions(role: str) -> dict:
         'canViewAllHistory': is_staff,
         'canViewAuditLog': is_staff,
         'canManageMasterData': is_staff,
-        'canManageUsers': is_admin,
+        'canManageUsers': is_super,
         'canBackupRestore': is_admin,
     }
 
 
 def require_role(user: dict | None, allowed: tuple | list, action_label: str = '') -> None:
-    if not user or user.get('role') not in allowed:
+    role = user.get('role') if user else None
+    if role == ROLES.SUPERADMIN:        # the SuperAdmin may do everything
+        return
+    if role not in allowed:
         raise PermissionDenied('ไม่มีสิทธิ์ดำเนินการ' + (f' ({action_label})' if action_label else '')
                                + ' ต้องใช้สิทธิ์: ' + ' หรือ '.join(allowed))
 
 
 def actor_of(user: dict | None) -> str:
-    return (user.get('email') or user.get('userId') or '') if user else 'SYSTEM'
+    return (user.get('email') or user.get('username') or user.get('userId') or '') if user else 'SYSTEM'
 
 
 # ----------------------------------------------------------------------------
@@ -380,7 +400,7 @@ def seed_defaults(db, owner_email: str = '') -> None:
     if db.locations.last_row() < 2:
         db.locations.append_many([[l['id'], l['name'], l['description'], True] for l in DEFAULT_LOCATIONS])
     if db.users.last_row() < 2 and owner_email:
-        db.users.append(['USR001', owner_email.lower(), owner_email.split('@')[0], ROLES.ADMIN, True])
+        db.users.append(['USR001', owner_email.lower(), owner_email.split('@')[0], ROLES.SUPERADMIN, True])
     if db.prop('SCHEMA_VERSION') != SCHEMA_VERSION:
         db.set_prop('SCHEMA_VERSION', SCHEMA_VERSION)
     if not db.prop('UNITS_CONFIG'):

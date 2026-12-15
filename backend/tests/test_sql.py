@@ -142,7 +142,7 @@ def test_schema_upgrade_adds_missing_columns(tmp_path):
     from zoneinfo import ZoneInfo
     sql = SqlBackend(url)
     sql.ensure_schema(SHEETS, DATE_COLS)
-    assert sql.load(SHEETS, DATE_COLS, ZoneInfo('Asia/Bangkok'))['Users'] == [['USR001', 'a@b.co', '', '', '']]
+    assert sql.load(SHEETS, DATE_COLS, ZoneInfo('Asia/Bangkok'))['Users'] == [['USR001', 'a@b.co', '', '', '', '', '']]
 
 
 def test_sync_equipment_updates_adds_and_adjusts(tmp_path):

@@ -29,9 +29,13 @@ services:
       STORAGE_BACKEND: ${STORAGE_BACKEND:-sql}
       APP_TIMEZONE: ${APP_TIMEZONE:-Asia/Bangkok}
       TZ: ${APP_TIMEZONE:-Asia/Bangkok}
-      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://${HUB_DOMAIN:-equipment-hub.lan}/}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://stockdeviceit.dilion-techno.com/}
+      # sign-in (set in the root .env)
+      DEFAULT_AUTH_MODE: ${DEFAULT_AUTH_MODE:-PUBLIC_ADMIN}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      OWNER_EMAIL: ${OWNER_EMAIL:-}
     volumes:
-      - ./backend/data:/app/backend/data     # SQL database, uploaded photos, backups
+      - ${DATA_VOLUME:-./backend/data}:/app/backend/data     # SQL database, uploaded photos, backups
     expose:
       - "8000"
     stop_grace_period: 30s
@@ -84,6 +88,19 @@ services:
     cap_add:
       - NET_ADMIN
 
+  cloudflared:
+    profiles: ["cloudflare"]
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: eyJhIjoiMTIzOGEzYWRlZTU5NTk3MDQwMTJjZmFhODA2NjhiMzAiLCJ0IjoiZWQyZThiYjktMGFkMi00MzQyLWE2NGUtNjFmYjhlMjRlYWQ2IiwicyI6IlpURXhOVGxqWVdFdE1EVTBOeTAwTURjNUxXRTVPVFl0WlRNek9XRTBNR1UyTmpBMiJ9
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://stockdeviceit.dilion-techno.com/}
+      HUB_DOMAIN: ${HUB_DOMAIN:-stockdeviceit.dilion-techno.com}
+    depends_on:
+      - app
+
 volumes:
+  hub_data:        # only used when DATA_VOLUME=hub_data (Docker Desktop on Windows)
   caddy_data:
   caddy_config:

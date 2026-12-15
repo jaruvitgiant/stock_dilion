@@ -228,13 +228,13 @@ def test_rbac_modes(tmp_path):
 def test_trusted_header_identity_and_strict_guard(tmp_path):
     app = make_app(tmp_path, trusted_email_header='X-Forwarded-Email', owner_email='boss@org.test')
     with TestClient(app) as c:
-        # link user (PUBLIC_ADMIN) may not switch to STRICT: nobody could log in afterwards
+        # a link user (PUBLIC_ADMIN) is not a SuperAdmin: the access mode is not theirs to change
         r = c.put('/api/settings/auth-mode', json={'mode': 'STRICT'})
-        assert r.status_code == 400
+        assert r.status_code == 403
         boss = {'X-Forwarded-Email': 'Boss@Org.test'}
         b = c.get('/api/bootstrap', headers=boss).json()
-        assert b['user'] == {'userId': 'USR001', 'email': 'boss@org.test', 'displayName': 'boss',
-                             'role': 'Admin', 'isActive': True, 'isLinkUser': False}
+        assert b['user'] == {'userId': 'USR001', 'email': 'boss@org.test', 'username': '', 'displayName': 'boss',
+                             'role': 'SuperAdmin', 'isActive': True, 'isLinkUser': False}
         c.post('/api/users', headers=boss, json={'email': 'store@org.test', 'role': 'Storekeeper'})
         assert c.put('/api/settings/auth-mode', headers=boss, json={'mode': 'STRICT'}).status_code == 200
         assert c.get('/api/bootstrap').status_code == 401
@@ -369,7 +369,80 @@ def test_frontend_is_served(client):
 
 def test_alert_digest(client, db):
     add(client, name='สายไฟ', trackingType='Consumable', unit='เมตร', quantity=5, minimumStock=10)
-    client.post('/api/users', json={'email': 'store@org.test', 'role': 'Storekeeper'})
+    db.users.append(['USR001', 'store@org.test', 'store', 'Storekeeper', True, '', ''])
     d = client.get('/api/admin/alert-digest').json()
     assert d['hasAlerts'] and d['recipients'] == ['store@org.test']
     assert 'สายไฟ (EQ001) | คงเหลือ: 5 เมตร (ขั้นต่ำ 10) [ใกล้หมด]' in d['body']
+
+
+def test_password_login_and_superadmin(tmp_path):
+    app = make_app(tmp_path)
+    with TestClient(app) as c:
+        b = c.get('/api/bootstrap').json()
+        assert b['needsSetup'] is True and b['permissions']['canManageUsers'] is False
+        assert c.get('/api/users').status_code == 403            # a link-Admin no longer manages accounts
+        assert c.post('/api/auth/setup', json={'username': 'Root', 'password': 'short'}).status_code == 400
+        assert c.post('/api/auth/setup', json={'username': 'Root', 'password': 'correct-horse'}).status_code == 200
+        # setup signs the SuperAdmin in and makes signing in mandatory
+        b = c.get('/api/bootstrap').json()
+        assert b['user']['role'] == 'SuperAdmin' and b['user']['username'] == 'root' and b['authMode'] == 'STRICT'
+        assert b['needsSetup'] is False and b['permissions']['canManageUsers'] and b['permissions']['canAdjustStock']
+        assert c.post('/api/auth/setup', json={'username': 'evil', 'password': 'correct-horse'}).status_code == 409
+        assert add(c)['ok']                                       # Admin-only + staff actions all pass
+        assert c.post('/api/admin/reconcile', json={'fix': False}).status_code == 200
+
+        r = c.post('/api/users', json={'username': 'somchai', 'role': 'Storekeeper'})
+        assert r.status_code == 400 and 'รหัสผ่าน' in r.json()['detail']
+        users = c.post('/api/users', json={'username': 'somchai', 'password': 'password-1', 'role': 'Storekeeper',
+                                           'displayName': 'สมชาย'}).json()
+        assert users[-1] == {'userId': 'USR002', 'email': '', 'displayName': 'สมชาย', 'role': 'Storekeeper',
+                             'isActive': True, 'username': 'somchai', 'hasPassword': True}
+        assert 'scrypt' not in c.get('/api/users').text and 'scrypt' not in c.get('/api/audit-logs').text
+        assert c.post('/api/users', json={'username': 'somchai', 'password': 'password-2',
+                                          'role': 'User'}).status_code == 400          # duplicate username
+        # the only SuperAdmin cannot be demoted or switched off
+        r = c.post('/api/users', json={'userId': 'USR001', 'username': 'root', 'role': 'Admin'})
+        assert r.status_code == 400 and 'SuperAdmin' in r.json()['detail']
+
+        c.post('/api/auth/logout')
+        assert c.get('/api/bootstrap').status_code == 401
+        assert c.post('/api/auth/login', json={'username': 'somchai', 'password': 'nope'}).status_code == 401
+        assert c.post('/api/auth/login', json={'username': 'ghost', 'password': 'password-1'}).status_code == 401
+        assert c.post('/api/auth/login', json={'username': 'SomChai', 'password': 'password-1'}).status_code == 200
+        b = c.get('/api/bootstrap').json()
+        assert b['user']['displayName'] == 'สมชาย' and b['permissions']['canManageEquipment']
+        assert not b['permissions']['canAdjustStock'] and not b['permissions']['canManageUsers']
+        assert c.post('/api/users', json={'username': 'x99', 'password': 'password-1',
+                                          'role': 'SuperAdmin'}).status_code == 403
+        assert c.put('/api/settings/auth-mode', json={'mode': 'PUBLIC_ADMIN'}).status_code == 403
+
+        # changing the password ends sessions made with the old one
+        old_cookie = c.cookies.get('eqhub_session')
+        assert c.post('/api/auth/password', json={'currentPassword': 'bad', 'newPassword': 'password-9'}).status_code == 400
+        assert c.post('/api/auth/password', json={'currentPassword': 'password-1',
+                                                  'newPassword': 'password-9'}).status_code == 200
+        assert c.get('/api/bootstrap').status_code == 200
+        with TestClient(app, cookies={'eqhub_session': old_cookie}) as stale:
+            assert stale.get('/api/bootstrap').status_code == 401
+
+        # SuperAdmin resets a password, changes a role, then deactivates the account
+        c.post('/api/auth/logout')
+        c.post('/api/auth/login', json={'username': 'root', 'password': 'correct-horse'})
+        c.post('/api/users', json={'userId': 'USR002', 'username': 'somchai', 'role': 'User', 'password': 'reset-pass-1'})
+        with TestClient(app) as u:
+            assert u.post('/api/auth/login', json={'username': 'somchai', 'password': 'password-9'}).status_code == 401
+            assert u.post('/api/auth/login', json={'username': 'somchai', 'password': 'reset-pass-1'}).status_code == 200
+            assert u.get('/api/bootstrap').json()['user']['role'] == 'User'
+            c.post('/api/users', json={'userId': 'USR002', 'username': 'somchai', 'role': 'User', 'isActive': False})
+            assert u.get('/api/bootstrap').status_code == 401
+            assert u.post('/api/auth/login', json={'username': 'somchai', 'password': 'reset-pass-1'}).status_code == 401
+        assert c.put('/api/settings/auth-mode', json={'mode': 'OPEN_USER'}).status_code == 200
+
+
+def test_login_throttle(tmp_path):
+    with TestClient(make_app(tmp_path)) as c:
+        c.post('/api/auth/setup', json={'username': 'root', 'password': 'correct-horse'})
+        c.post('/api/auth/logout')
+        for _ in range(5):
+            assert c.post('/api/auth/login', json={'username': 'root', 'password': 'wrong'}).status_code == 401
+        assert c.post('/api/auth/login', json={'username': 'root', 'password': 'correct-horse'}).status_code == 429
