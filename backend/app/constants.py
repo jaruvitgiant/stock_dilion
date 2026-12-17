@@ -1,6 +1,6 @@
 """EQUIPMENT HUB 2.0 — constants and Google Sheets schema (ported from Code.gs)."""
 
-APP_VERSION = '2.1.0'
+APP_VERSION = '2.2.0'
 SCHEMA_VERSION = '2.0.0'
 DEFAULT_TZ = 'Asia/Bangkok'
 SCALE = 1000  # scaled integer arithmetic (up to 3 decimal places)

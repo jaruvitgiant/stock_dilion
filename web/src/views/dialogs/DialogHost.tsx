@@ -18,9 +18,9 @@ const DialogHost = () => {
       {d?.type === 'eq' && <EquipmentDialog id={d.id} />}
       {d?.type === 'borrow' && <BorrowDialog preId={d.preId} />}
       {d?.type === 'return' && <ReturnDialog eqId={d.eqId} loanId={d.loanId} />}
-      {d?.type === 'stock' && <StockDialog key={d.mode} mode={d.mode} preId={d.preId} />}
-      {d?.type === 'project' && <ProjectDialog />}
-      {d?.type === 'assign' && <AssignDialog />}
+      {d?.type === 'stock' && <StockDialog key={d.mode} mode={d.mode} preId={d.preId} forProject={d.forProject} />}
+      {d?.type === 'project' && <ProjectDialog thenUseId={d.thenUseId} />}
+      {d?.type === 'assign' && <AssignDialog preId={d.preId} />}
       {d?.type === 'projAction' && <ProjActionDialog mode={d.mode} eqId={d.eqId} assignmentId={d.assignmentId} />}
       {d?.type === 'asset' && <AssetDialog />}
       {d?.type === 'condition' && <ConditionDialog preId={d.preId} />}

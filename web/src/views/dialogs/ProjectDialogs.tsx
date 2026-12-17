@@ -8,7 +8,8 @@ import { Grid2, Select, Text, num } from './fields'
 import { useHub } from '@/store/HubProvider'
 import { fmtNum, minFor, stepFor, uuid } from '@/lib/format'
 
-export const ProjectDialog = () => {
+/** `thenUseId`: the item the user wanted to take to a project; its form opens once the project exists. */
+export const ProjectDialog = ({ thenUseId }: { thenUseId?: string }) => {
   const hub = useHub()
   const { busy, error, run } = useSubmit()
   const [f, setF] = useState({ name: '', responsiblePerson: '', locationId: '', note: '' })
@@ -17,7 +18,11 @@ export const ProjectDialog = () => {
   const submit = () =>
     run(async () => {
       await hub.mutate('post', 'api/master-data', { kind: 'project', ...f, name: f.name.trim() })
-      hub.closeDialog()
+      const next = hub.byId(thenUseId)
+
+      if (!next) hub.closeDialog()
+      else if (next.trackingType === 'Consumable') hub.openDialog({ type: 'stock', mode: 'issue', preId: next.id, forProject: true })
+      else hub.openDialog({ type: 'assign', preId: next.id })
       hub.notify('เพิ่มโครงการสำเร็จ')
     })
 
@@ -39,17 +44,21 @@ export const ProjectDialog = () => {
   )
 }
 
-export const AssignDialog = () => {
+/** `preId`: opened from one item ("เบิกไปใช้ในโครงการ"); without it the user picks the item here. */
+export const AssignDialog = ({ preId }: { preId?: string }) => {
   const hub = useHub()
   const list = hub.assignables
+  const projects = hub.masterData.projects
+  const responsibleOf = (id: string) => projects.find(p => p.id === id)?.responsiblePerson || ''
+  const firstProject = preId && projects.length > 1 ? '' : projects[0]?.id || ''
   const { busy, error, run } = useSubmit()
 
   const [f, setF] = useState(() => ({
     requestId: uuid(),
-    projectId: hub.masterData.projects[0]?.id || '',
-    equipmentId: list[0]?.id || '',
+    projectId: firstProject,
+    equipmentId: preId && list.some(e => e.id === preId) ? preId : list[0]?.id || '',
     quantity: '1',
-    responsiblePerson: '',
+    responsiblePerson: hub.defaultPerson() || responsibleOf(firstProject),
     locationId: '',
     assetId: '',
     note: ''
@@ -57,6 +66,13 @@ export const AssignDialog = () => {
 
   const set = (patch: Partial<typeof f>) => setF(prev => ({ ...prev, ...patch }))
   const eq = hub.byId(f.equipmentId)
+
+  // follow the project's own responsible person until the user types another name
+  const pickProject = (id: string) =>
+    set({
+      projectId: id,
+      ...(!f.responsiblePerson || f.responsiblePerson === responsibleOf(f.projectId) ? { responsiblePerson: responsibleOf(id) } : {})
+    })
 
   const submit = () =>
     run(async () => {
@@ -66,15 +82,16 @@ export const AssignDialog = () => {
         responsiblePerson: f.responsiblePerson.trim()
       })
       hub.closeDialog()
-      hub.notify('จัดสรรอุปกรณ์ให้โครงการสำเร็จ')
+      hub.notify(preId ? 'เบิกไปใช้ในโครงการสำเร็จ' : 'จัดสรรอุปกรณ์ให้โครงการสำเร็จ')
     })
 
   return (
     <FormDialog
-      title='จัดสรรอุปกรณ์ประจำโครงการ'
+      title={preId ? 'เบิกไปใช้ในโครงการ' : 'จัดสรรอุปกรณ์ประจำโครงการ'}
+      subtitle={preId ? 'ย้ายยอดจากคลังไปอยู่กับโครงการ นำกลับคลังได้ภายหลังที่หน้า “โครงการ”' : undefined}
       onClose={hub.closeDialog}
       onSubmit={submit}
-      submitText='ยืนยันการจัดสรร'
+      submitText={preId ? 'ยืนยันการเบิก' : 'ยืนยันการจัดสรร'}
       busy={busy}
       error={error}
     >
@@ -82,8 +99,9 @@ export const AssignDialog = () => {
         label='โครงการ'
         required
         value={f.projectId}
-        onChange={v => set({ projectId: v })}
-        options={hub.masterData.projects.map(p => ({ value: p.id, label: p.name }))}
+        onChange={pickProject}
+        emptyLabel={f.projectId ? undefined : '– เลือกโครงการ –'}
+        options={projects.map(p => ({ value: p.id, label: p.name }))}
       />
       <EquipmentSelect
         label='อุปกรณ์/ครุภัณฑ์'
@@ -95,6 +113,8 @@ export const AssignDialog = () => {
       <Grid2>
         <Text
           label='จำนวน'
+          autoFocus={!!preId}
+          helperText={eq ? `หน่วย: ${eq.unit} • พร้อมใช้ ${fmtNum(eq.available)}` : undefined}
           required
           type='number'
           min={minFor(eq)}

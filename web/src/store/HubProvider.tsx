@@ -18,9 +18,9 @@ export type DialogState =
   | { type: 'eq'; id?: string }
   | { type: 'borrow'; preId?: string }
   | { type: 'return'; eqId: string; loanId?: string }
-  | { type: 'stock'; mode: 'issue' | 'receive'; preId?: string }
-  | { type: 'project' }
-  | { type: 'assign' }
+  | { type: 'stock'; mode: 'issue' | 'receive'; preId?: string; forProject?: boolean }
+  | { type: 'project'; thenUseId?: string }
+  | { type: 'assign'; preId?: string }
   | { type: 'projAction'; mode: 'return' | 'transfer'; eqId: string; assignmentId: string }
   | { type: 'asset' }
   | { type: 'condition'; preId?: string }
@@ -51,6 +51,7 @@ type HubContextValue = {
   user: User | null
   authMode: string
   googleClientId: string
+  needsSetup: boolean
   permissions: Record<string, boolean>
   appUrl: string
   masterData: MasterData
@@ -96,6 +97,7 @@ type HubContextValue = {
   openReturn: (eq: Equipment, loanId?: string) => void
   openStock: (mode: 'issue' | 'receive', pre?: Equipment | null) => void
   openAssign: () => void
+  openProjectUse: (eq: Equipment) => void
   openAsset: () => void
   openCondition: (pre?: Equipment | null) => void
   openStockTake: (mode: 'stockTake' | 'adjust', pre?: Equipment | null) => void
@@ -124,6 +126,7 @@ export const HubProvider = ({ children }: { children: ReactNode }) => {
   const [user, setUser] = useState<User | null>(null)
   const [authMode, setAuthMode] = useState('PUBLIC_ADMIN')
   const [googleClientId, setGoogleClientId] = useState('')
+  const [needsSetup, setNeedsSetup] = useState(false)
   const [permissions, setPermissions] = useState<Record<string, boolean>>({})
   const [appUrl, setAppUrl] = useState('')
   const [masterData, setMasterData] = useState<MasterData>(emptyMaster)
@@ -163,6 +166,7 @@ export const HubProvider = ({ children }: { children: ReactNode }) => {
       setUser(res.user)
       setAuthMode(res.authMode || 'PUBLIC_ADMIN')
       setGoogleClientId(res.googleClientId || '')
+      setNeedsSetup(!!res.needsSetup)
       setPermissions(res.permissions || {})
       setAppUrl(res.appUrl || '')
       snapshot.current = {
@@ -303,15 +307,29 @@ export const HubProvider = ({ children }: { children: ReactNode }) => {
   )
 
   const logout = useCallback(async () => {
+    // The session cookie is HttpOnly: only the server can remove it. If it cannot be reached the user
+    // is still signed in, so say so instead of pretending.
     try {
       await Api.post('api/auth/logout')
-    } catch {
-      /* ignore */
+    } catch (err: any) {
+      notify('ออกจากระบบไม่สำเร็จ: ' + err.message, 'error')
+
+      return
     }
 
+    // a refresh that started before the logout must not bring the old account back
+    while (live.current.refreshing) await new Promise(resolve => setTimeout(resolve, 50))
+    clearTimeout(snapshotTimer.current)
     Api.clearSnapshot()
+    setDialog(null)
+    setQr(null)
+    setStockTakes([])
     await bootstrap()
-  }, [bootstrap])
+
+    // Link-access modes still let anonymous visitors in; show the sign-in screen so the next person can sign in
+    await showLogin()
+    notify('ออกจากระบบแล้ว')
+  }, [bootstrap, notify, showLogin])
 
   const ask = useCallback<HubContextValue['ask']>(
     (title, message, opts = {}) =>
@@ -499,6 +517,24 @@ export const HubProvider = ({ children }: { children: ReactNode }) => {
     setDialog({ type: 'assign' })
   }
 
+  // "Use in a project" for one item: consumables are issued against the project, everything else is assigned to it
+  const openProjectUse = (eq: Equipment) => {
+    if (!eq.isActive || eq.available <= 0) return notify('รายการนี้ไม่มียอดพร้อมใช้ให้เบิก', 'warning')
+
+    if (!masterData.projects.length) {
+      if (!permissions.canManageProjects) return notify('ยังไม่มีโครงการในระบบ กรุณาแจ้งเจ้าหน้าที่คลังให้เพิ่มโครงการ', 'warning')
+      notify('ยังไม่มีโครงการ กรุณาสร้างโครงการก่อน แล้วระบบจะพาไปหน้าเบิกต่อ', 'info')
+
+      return setDialog({ type: 'project', thenUseId: eq.id })
+    }
+
+    setDialog(
+      eq.trackingType === 'Consumable'
+        ? { type: 'stock', mode: 'issue', preId: eq.id, forProject: true }
+        : { type: 'assign', preId: eq.id }
+    )
+  }
+
   const needItems = () => {
     if (derived.activeEquipment.length) return true
     notify('ยังไม่มีรายการในคลัง', 'warning')
@@ -521,6 +557,7 @@ export const HubProvider = ({ children }: { children: ReactNode }) => {
     user,
     authMode,
     googleClientId,
+    needsSetup,
     permissions,
     appUrl,
     masterData,
@@ -559,6 +596,7 @@ export const HubProvider = ({ children }: { children: ReactNode }) => {
     openReturn,
     openStock,
     openAssign,
+    openProjectUse,
     openAsset,
     openCondition,
     openStockTake

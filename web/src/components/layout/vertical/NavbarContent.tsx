@@ -24,6 +24,7 @@ import classnames from 'classnames'
 import NavToggle from './NavToggle'
 import ModeDropdown from '@components/layout/shared/ModeDropdown'
 import CustomAvatar from '@core/components/mui/Avatar'
+import { ChangePasswordDialog, SetupDialog } from '@views/dialogs/AccountDialogs'
 
 // Hook Imports
 import { useHub } from '@/store/HubProvider'
@@ -80,10 +81,12 @@ const SyncChip = () => {
 }
 
 const UserMenu = () => {
-  const { user, needLogin, googleClientId, showLogin, logout } = useHub()
+  const { user, needLogin, needsSetup, showLogin, logout } = useHub()
   const [anchor, setAnchor] = useState<HTMLElement | null>(null)
+  const [dialog, setDialog] = useState<'setup' | 'password' | null>(null)
+  const signedIn = user && !user.isLinkUser
 
-  const name = user ? user.displayName || user.email || 'ผู้ใช้งาน' : needLogin ? 'ยังไม่ได้เข้าสู่ระบบ' : 'กำลังตรวจสอบสิทธิ์...'
+  const name = user ? user.displayName || user.username || user.email || 'ผู้ใช้งาน' : needLogin ? 'ยังไม่ได้เข้าสู่ระบบ' : 'กำลังตรวจสอบสิทธิ์...'
   const role = user ? user.role : '–'
 
   return (
@@ -119,7 +122,7 @@ const UserMenu = () => {
           <Typography variant='body2'>{`บทบาท: ${role}`}</Typography>
         </div>
         <Divider className='mlb-1' />
-        {googleClientId && user && user.isLinkUser && (
+        {user?.isLinkUser && !needsSetup && (
           <MenuItem
             className='gap-3'
             onClick={() => {
@@ -127,10 +130,32 @@ const UserMenu = () => {
               showLogin()
             }}
           >
-            <i className='tabler-login' /> เข้าสู่ระบบด้วย Google
+            <i className='tabler-login' /> เข้าสู่ระบบ
           </MenuItem>
         )}
-        {googleClientId && user && !user.isLinkUser && (
+        {user?.isLinkUser && needsSetup && (
+          <MenuItem
+            className='gap-3'
+            onClick={() => {
+              setAnchor(null)
+              setDialog('setup')
+            }}
+          >
+            <i className='tabler-user-plus' /> สร้างบัญชีผู้ดูแล (เปิดใช้การเข้าสู่ระบบ)
+          </MenuItem>
+        )}
+        {signedIn && user.username && (
+          <MenuItem
+            className='gap-3'
+            onClick={() => {
+              setAnchor(null)
+              setDialog('password')
+            }}
+          >
+            <i className='tabler-lock' /> เปลี่ยนรหัสผ่าน
+          </MenuItem>
+        )}
+        {signedIn && (
           <MenuItem
             className='gap-3'
             onClick={() => {
@@ -141,12 +166,9 @@ const UserMenu = () => {
             <i className='tabler-logout' /> ออกจากระบบ
           </MenuItem>
         )}
-        {!googleClientId && (
-          <Typography variant='body2' className='pli-4 plb-2 max-is-[260px]'>
-            ระบบนี้เปิดใช้งานผ่านลิงก์ ไม่ต้องเข้าสู่ระบบ
-          </Typography>
-        )}
       </Menu>
+      {dialog === 'setup' && <SetupDialog onClose={() => setDialog(null)} />}
+      {dialog === 'password' && <ChangePasswordDialog onClose={() => setDialog(null)} />}
     </>
   )
 }

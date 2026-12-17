@@ -152,7 +152,7 @@ const LoginScreen = () => {
           )}
           {ready && (
             <Button variant='tonal' color='secondary' onClick={cancelLogin}>
-              ยกเลิก
+              ใช้งานต่อโดยไม่เข้าสู่ระบบ
             </Button>
           )}
         </CardContent>

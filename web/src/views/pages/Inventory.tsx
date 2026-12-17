@@ -133,6 +133,18 @@ const Actions = ({ e, compact }: { e: Equipment; compact?: boolean }) => {
           คืน
         </Button>
       )}
+      {(consumable ? perm.canIssue : perm.canManageProjects) && (
+        <Button
+          size='small'
+          variant='tonal'
+          color='info'
+          disabled={out}
+          onClick={() => hub.openProjectUse(e)}
+          aria-label={`เบิก ${e.name} ไปใช้ในโครงการ`}
+        >
+          {compact ? 'ใช้ในโครงการ' : 'เบิกไปใช้ในโครงการ'}
+        </Button>
+      )}
       <Button size='small' variant='tonal' color='secondary' onClick={() => hub.openDialog({ type: 'detail', id: e.id })}>
         {compact ? 'ดู' : 'รายละเอียด'}
       </Button>

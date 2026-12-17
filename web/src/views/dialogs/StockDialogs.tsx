@@ -10,8 +10,10 @@ import { Grid2, Select, Text, num } from './fields'
 import { useHub } from '@/store/HubProvider'
 import { BUCKET_TEXT, fmtNum, minFor, stepFor, uuid } from '@/lib/format'
 
-export const StockDialog = ({ mode, preId }: { mode: 'issue' | 'receive'; preId?: string }) => {
+/** `forProject`: issuing for a project, so naming the project is required. */
+export const StockDialog = ({ mode, preId, forProject }: { mode: 'issue' | 'receive'; preId?: string; forProject?: boolean }) => {
   const hub = useHub()
+  const projects = hub.masterData.projects
   const issue = mode === 'issue'
   const list = issue ? hub.consumables.filter(e => e.available > 0) : hub.activeEquipment
   const { busy, error, run } = useSubmit()
@@ -21,7 +23,7 @@ export const StockDialog = ({ mode, preId }: { mode: 'issue' | 'receive'; preId?
     equipmentId: preId && list.some(e => e.id === preId) ? preId : list[0]?.id || '',
     quantity: '',
     personName: hub.defaultPerson(),
-    projectId: '',
+    projectId: forProject && projects.length === 1 ? projects[0].id : '',
     purpose: '',
     note: ''
   }))
@@ -37,12 +39,12 @@ export const StockDialog = ({ mode, preId }: { mode: 'issue' | 'receive'; preId?
         quantity: num(f.quantity)
       })
       hub.closeDialog()
-      hub.notify(issue ? 'เบิกวัสดุสำเร็จ' : 'รับเข้าคลังสำเร็จ')
+      hub.notify(forProject ? 'เบิกไปใช้ในโครงการสำเร็จ' : issue ? 'เบิกวัสดุสำเร็จ' : 'รับเข้าคลังสำเร็จ')
     })
 
   return (
     <FormDialog
-      title={issue ? 'เบิกวัสดุสิ้นเปลือง' : 'รับวัสดุ/อุปกรณ์เข้าคลัง'}
+      title={forProject ? 'เบิกไปใช้ในโครงการ' : issue ? 'เบิกวัสดุสิ้นเปลือง' : 'รับวัสดุ/อุปกรณ์เข้าคลัง'}
       subtitle={
         issue
           ? 'เบิกออกแล้วลดยอดคงเหลือทันที (รองรับทศนิยมสำหรับหน่วยวัด เช่น 2.5 เมตร)'
@@ -87,11 +89,12 @@ export const StockDialog = ({ mode, preId }: { mode: 'issue' | 'receive'; preId?
         />
         {issue && (
           <Select
-            label='โครงการที่อ้างอิง (ไม่บังคับ)'
+            label={forProject ? 'โครงการ' : 'โครงการที่อ้างอิง (ไม่บังคับ)'}
+            required={forProject}
             value={f.projectId}
             onChange={v => set({ projectId: v })}
-            emptyLabel='– ไม่ระบุโครงการ –'
-            options={hub.masterData.projects.map(p => ({ value: p.id, label: p.name }))}
+            emptyLabel={!forProject ? '– ไม่ระบุโครงการ –' : f.projectId ? undefined : '– เลือกโครงการ –'}
+            options={projects.map(p => ({ value: p.id, label: p.name }))}
           />
         )}
         <Text label='วัตถุประสงค์' maxLength={200} value={f.purpose} onChange={v => set({ purpose: v })} />

@@ -99,7 +99,7 @@ export type Dashboard = {
   consumableSummary: any[]
 }
 
-export type User = { email?: string; displayName?: string; role: string; isLinkUser?: boolean }
+export type User = { userId?: string; email?: string; username?: string; displayName?: string; role: string; isLinkUser?: boolean }
 export type SyncState = { pending: number; synced: boolean; lastError: string; backend: string; lastSyncAt?: string }
 
 export type InvFilters = {

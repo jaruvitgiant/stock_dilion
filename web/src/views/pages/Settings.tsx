@@ -307,7 +307,7 @@ const Settings = () => {
                       บันทึกโหมด
                     </Button>
                   </div>
-                  <Typography variant='body2'>ผู้ที่เข้าสู่ระบบด้วยอีเมลที่อยู่ในตารางผู้ใช้ จะได้บทบาทตามที่กำหนดไว้เป็นรายบุคคล</Typography>
+                  <Typography variant='body2'>ผู้ที่เข้าสู่ระบบด้วยบัญชีที่อยู่ในตารางผู้ใช้ จะได้บทบาทตามที่กำหนดไว้เป็นรายบุคคล</Typography>
                 </CardContent>
               </Card>
               <Card>

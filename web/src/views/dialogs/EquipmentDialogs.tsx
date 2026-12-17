@@ -85,6 +85,11 @@ export const DetailDialog = ({ id }: { id: string }) => {
               คืนอุปกรณ์
             </Button>
           )}
+          {e.isActive && (consumable ? perm.canIssue : perm.canManageProjects) && (
+            <Button variant='tonal' color='info' disabled={e.available <= 0} onClick={() => hub.openProjectUse(e)}>
+              เบิกไปใช้ในโครงการ
+            </Button>
+          )}
           {e.isActive && perm.canManageEquipment && (
             <Button variant='tonal' color='secondary' onClick={() => hub.openDialog({ type: 'eq', id: e.id })}>
               แก้ไขข้อมูล
